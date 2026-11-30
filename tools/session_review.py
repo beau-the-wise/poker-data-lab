@@ -324,16 +324,39 @@ def cashier_section(allh, all_s) -> list[str]:
         for _, r in mine.iterrows():
             st = {"match": '<span class="pos">matches</span>',
                   "explained": '<span class="muted">explained: one blind posted on a hand you weren\'t dealt</span>',
+                  "no_hands": '<span class="muted">no hand history (cashier only)</span>',
                   "CHECK": f'<span class="neg">CHECK: off by ${r.difference:+.2f}</span>'}[r.status]
             P.append(f"<tr><td>{html.escape(str(r.table))}</td><td>{r.sat_down:%H:%M}</td><td>${r.bought_in:.2f}</td>"
                      f"<td>${r.cashed_out:.2f}</td><td>{money(r.cashier_net)}</td><td>{r.hands}</td><td>{money(r.hand_net)}</td><td>{st}</td></tr>")
         P.append("</table>")
-    allrec = {k: int((rec.status == k).sum()) for k in ("match", "explained", "CHECK")} if len(rec) else {}
+    allrec = {k: int((rec.status == k).sum()) for k in ("match", "explained", "no_hands", "CHECK")} if len(rec) else {}
     P.append(f'<p class="note">Account balance ${a["balance"]:,.2f} at {a["to"]} · ledger {a["transactions"]} transactions since {a["from"][:10]} · '
              f'deposits ${a["deposits"]:,.2f}, withdrawals ${a["withdrawals"]:,.2f} · all table sessions: {allrec.get("match", 0)} match, '
-             f'{allrec.get("explained", 0)} explained, {allrec.get("CHECK", 0)} to check'
+             f'{allrec.get("explained", 0)} explained, {allrec.get("no_hands", 0)} with no hand history, '
+             f'{allrec.get("CHECK", 0)} to check'
              + (f' · <b>{a["gaps"]} gap(s) in the balance chain</b> (missing transactions between saved pages)' if a["gaps"] else "")
              + "</p>")
+    return P
+
+
+def yearly_section(allh) -> list[str]:
+    """Cash results per year: the cashier (complete) next to the hand database (only hands that still exist)."""
+    import cashier
+    tx = cashier.ledger()
+    if not len(tx):
+        return []
+    y = cashier.yearly_cash(tx, allh)
+    P = ["<h2>Cash results by year</h2>",
+         "<table><tr><th>year</th><th>cashier (complete)</th><th>hand histories</th><th>not in hand histories</th>"
+         "<th>hands</th><th>table sessions with no hands</th></tr>"]
+    for _, r in y.iterrows():
+        P.append(f"<tr><td>{int(r.year)}</td><td>{money(r.cashier_net)}</td><td>{money(r.hand_history_net)}</td>"
+                 f"<td>{money(r.not_in_hand_history)}</td><td>{int(r.hands):,}</td><td>{int(r.sessions_without_hands)}</td></tr>")
+    P.append(f"<tr><td><b>total</b></td><td><b>{money(y.cashier_net.sum())}</b></td><td><b>{money(y.hand_history_net.sum())}</b></td>"
+             f"<td><b>{money(y.not_in_hand_history.sum())}</b></td><td>{int(y.hands.sum()):,}</td><td>{int(y.sessions_without_hands.sum())}</td></tr>")
+    P.append("</table><p class='note'>Cash games + Blitz, all game types. The cashier saw every table session, including ones "
+             "played on another computer or with no tracker running, so it is the true result. The hand histories cover "
+             "only sessions whose files still exist: use them for playing-style stats, and the cashier for totals.</p>")
     return P
 
 
@@ -445,6 +468,8 @@ def _finish(P, allh, nl, start, local) -> Path:
                  f"<td>{money(r.net_usd)}</td><td>{r.net_bb:+.1f}</td><td>${r.rake_usd:.2f}</td></tr>")
     P.append("</table><p class='note'>Every session is also saved to <code>data\\reports\\sessions\\sessions.csv</code> (opens in Excel). "
              "Session time runs from your first hand to your last. Rewards and rakeback aren't in hand histories, so they aren't counted.</p>")
+
+    P += yearly_section(allh)
 
     # milestone
     new = int((nl.played_at_utc >= MILESTONE_FROM).sum())

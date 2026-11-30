@@ -31,6 +31,12 @@ Before that fix, $0.25/$0.50+ and Omaha table sessions never matched their hands
 (70 with no hands at all). Those hand histories no longer exist (another computer, sometimes no tracker running),
 so for 2023–2024 the cashier, not the hand database, is the complete record of cash results.
 
+Table sessions with no hand histories at all now get their own status, `no_hands` ("no hand history"), so
+"to check" only lists things you can act on: 128 match, 27 explained, 70 no hand history, 23 to check. The
+session review and `python tools\cashier.py` also show **cash results by year**: the cashier (complete) next to
+the hand database, the difference, and how many table sessions had no hands. Use the hand histories for
+playing-style stats and the cashier for totals.
+
 ## Tournaments
 
 Code: `pokerlab/tourney.py`. Data: `data\tourney\` (its own vault, `tourney.sqlite`, `exports\`), kept apart from cash.

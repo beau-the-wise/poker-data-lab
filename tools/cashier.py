@@ -283,6 +283,8 @@ def reconcile(allh: pd.DataFrame, tx: pd.DataFrame | None = None) -> pd.DataFram
       match       cashier and hands agree to the cent
       explained   the cashier shows exactly one blind more lost than the hands: a blind you posted on a hand
                   you left before being dealt (ACR doesn't write that hand to your history)
+      no_hands    no hand histories at all for this table session (played on another computer, or with no
+                  tracker running; those files are gone). The cashier is the only record. Nothing to act on.
       CHECK       anything else: look at this one
     """
     tx = ledger() if tx is None else tx
@@ -312,6 +314,8 @@ def reconcile(allh: pd.DataFrame, tx: pd.DataFrame | None = None) -> pd.DataFram
             status = "match"
         elif any(abs(-diff - b) < 0.005 for b in (sb, bb, sb + bb)):
             status = "explained"
+        elif not len(m):
+            status = "no_hands"
         else:
             status = "CHECK"
         out.append({"session_id": r.session_id, "table": r.table, "stakes": r.stakes, "sat_down": r.start, "left": r.end,
@@ -342,7 +346,35 @@ def main() -> None:
     rec = reconcile(allh, tx)
     print(rec[["sat_down", "table", "stakes", "hands", "cashier_net", "hand_net", "difference", "status"]].to_string(index=False))
     print(f"\n{(rec.status == 'match').sum()} match, {(rec.status == 'explained').sum()} explained, "
+          f"{(rec.status == 'no_hands').sum()} with no hand history, "
           f"{(rec.status == 'CHECK').sum()} to check. Saved: {LEDGER_DIR / 'reconciliation.csv'}")
+    print("\n" + yearly_cash(tx, allh).to_string(index=False))
+
+
+CASH_CATEGORIES = ("Cash Games", "Blitz Poker")
+
+
+def yearly_cash(tx: pd.DataFrame, allh: pd.DataFrame) -> pd.DataFrame:
+    """Cash results per year (local time): the cashier (complete: every table session, every computer) next to
+    the hand database (only sessions whose hand histories still exist). Cash Games + Blitz, all game types."""
+    c = tx[tx.category.isin(CASH_CATEGORIES)].copy()
+    c["year"] = c.occurred_local.str[:4].astype(int)
+    cy = c.groupby("year").apply(lambda g: g.money_in.sum() - g.money_out.sum(), include_groups=False).rename("cashier_net")
+    h = allh.assign(year=to_local(allh.played_at_utc).dt.year)
+    hy = h.groupby("year").agg(hand_history_net=("hero_net", "sum"), hands=("hand_id", "size"))
+    rec_path = LEDGER_DIR / "reconciliation.csv"
+    if rec_path.exists():
+        rec = pd.read_csv(rec_path, parse_dates=["sat_down"])
+        nh = rec[rec.status == "no_hands"].groupby(rec.sat_down.dt.year).size().rename("sessions_without_hands")
+    else:
+        nh = pd.Series(dtype=int, name="sessions_without_hands")
+    first = c.occurred_local.min()[:10]
+    out = pd.concat([cy, hy, nh], axis=1).fillna(0).sort_index()
+    out = out[out.index >= int(first[:4])]          # the cashier only knows years it has data for
+    out["not_in_hand_history"] = out.cashier_net - out.hand_history_net
+    out = out.reset_index(names="year").round(2)
+    out[["hands", "sessions_without_hands"]] = out[["hands", "sessions_without_hands"]].astype(int)
+    return out[["year", "cashier_net", "hand_history_net", "not_in_hand_history", "hands", "sessions_without_hands"]]
 
 
 if __name__ == "__main__":
