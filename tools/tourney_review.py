@@ -91,6 +91,23 @@ def cashier_totals() -> dict:
     return {"net": t_in - t_out, "promos": promos, "promo_total": float(promos.money_in.sum())}
 
 
+def coverage(t: pd.DataFrame) -> dict:
+    """How many cashier tournament entries have summaries (what this page can analyse)."""
+    db = DATA / "ledger" / "ledger.sqlite"
+    if not db.exists():
+        return {}
+    con = sqlite3.connect(db)
+    tx = pd.read_sql("SELECT description, method, money_in, money_out FROM cashier_tx WHERE category = 'Scheduled Tournament'", con)
+    con.close()
+    tx["t_id"] = tx.description.str.extract(r"^(\d+) ")[0]
+    tx["entry"] = tx.method.isin(["Buy In", "Reentry Buy In"]).astype(int) - (tx.method == "Unregister Buy In").astype(int)
+    has = tx.t_id.isin(set(t.tournament_id.astype(str)))
+    if not tx.entry.sum():
+        return {}
+    return {"all": int(tx.entry.sum()), "with": int(tx[has].entry.sum()),
+            "net_without": float((tx[~has].money_in - tx[~has].money_out).sum())}
+
+
 # --------------------------------------------------------------------------- analysis helpers
 def rate(s: pd.Series, what) -> float:
     return 100 * (s.isin(what) if isinstance(what, (list, tuple)) else (s == what)).mean() if len(s) else np.nan
@@ -198,6 +215,12 @@ def build_page(t, hands, actions, players, first) -> Path:
     kp.append(f'<div class="kpi"><b>{100 * (t.pct_field <= 10).mean():.0f}%</b><span>finished in the top 10%</span></div></div>')
     P += kp
     P.append(f'<img alt="results over time" style="width:100%" src="data:image/png;base64,{chart_png(t, cash.get("promos", pd.DataFrame()))}">')
+    cov = coverage(t)
+    if cov:
+        P.append(f'<p class="note"><b>What this page can see:</b> {cov["with"]} of {cov["all"]} tournament entries in the cashier '
+                 f'({100 * cov["with"] / cov["all"]:.0f}%) have summaries and hand histories. The other {cov["all"] - cov["with"]} '
+                 f'(net {money(cov["net_without"])}) were played with no tracker files, so the analysis below is about the '
+                 f'tournaments it can see. The bottom-line figures above include everything.</p>')
     P.append('<p class="note">The cashier is the money source of truth: it also covers tournaments with no summary file and counts '
              'ticket entries as no cash spent. The summaries give finishing places, which is what the rest of this page uses.</p>')
 
