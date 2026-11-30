@@ -23,6 +23,7 @@ software with something I own, understand and can verify.
 | **Reconciles to the cent** | Each table session's cashier buy-in/cash-out is matched against its hand histories. Cent-level differences are explained (a blind posted on a hand you weren't dealt) or flagged. |
 | **Stack check every session** | Your stack must carry over from hand to hand at each table. Missing hands are flagged automatically, with no cashier page needed. Cashier pages saved to Downloads are picked up on their own. |
 | **Tournaments** | Tournament hands go through the same parser and money check, plus results, buy-ins and ROI from ACR's own summaries. Kept separate from cash. See [TOURNAMENTS_AND_STACK_CHECK.md](TOURNAMENTS_AND_STACK_CHECK.md). |
+| **Live session log** | Live sessions go into their own append-only log (fixes and voids are new rows, never edits). The live review shows your hourly with its 95% range, how many more hours until it's clear of break-even, risk of ruin for your bankroll, and live vs online side by side. Sessions entered from memory are listed but kept out of the stats. |
 | **Detects multi-tabling** | Works out how many tables were running at each hand and in each session (1, 2, 3, 4+), using only hand start times and table names. Checked against cashier sit-down/leave times. See [MULTI_TABLING.md](MULTI_TABLING.md). |
 | **Supports analysis** | Notebooks for tendencies by position, a then-vs-now comparison, and a starting-hand deep-dive. The decision-level export is built to avoid outcome leakage for modelling. |
 
@@ -66,17 +67,23 @@ python tools/session_review.py
 
 # cashier ledger + reconciliation on its own
 python tools/cashier.py
+
+# log a live session (asks one question at a time), then open the live review
+python tools/live_log.py add
+python tools/live_log.py report --bankroll 1500
 ```
 
 On Windows, `Review last session.bat` and `Open notebooks.bat` do the same with a double-click.
 `Tournament review.bat` imports tournament files and opens the tournament review: the answer first, then the
 biggest leak with example hands, where the money went, and what to work on (`tools/tourney_review.py`).
+`Log live session.bat` logs a live session and opens the live review (`tools/live_log.py`; run
+`python tools/live_log.py --help` for list, fix and void).
 
 ## Project layout
 
 ```
 pokerlab/          parser, replay engine, storage, report (standard library only)
-tools/             session_review.py, cashier.py, strip_notebook_output.py (git filter)
+tools/             session_review.py, cashier.py, tourney_review.py, live_log.py, strip_notebook_output.py (git filter)
 notebooks/         01 first look · 02 then vs now · 03 starting-hand deep-dive
 PARSER.md          full parser documentation: formats, tables, design notes, known limits
 data/              (not in git) vault, databases, exports, reports, ledger
