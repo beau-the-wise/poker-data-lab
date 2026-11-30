@@ -3,8 +3,9 @@
     python tools\\cashier.py        import any new pages from data\\cashier\\, then reconcile and print a summary
 
 How to add cashier data
-  In ACR, open the cashier's transaction history and save the page (Ctrl+S, "Webpage, Complete" or
-  "HTML only") into data\\cashier\\. Overlapping pages are fine: transactions are keyed by ACR's
+  Easiest: in ACR's cashier, export the Financial History to Excel. The "Financial History_<date>.xlsx" file it
+  saves to Downloads is picked up automatically (whole history in one file). A saved transaction-history web
+  page (.html) or an export placed in data\\cashier\\ works too. Overlapping files are fine: transactions are keyed by ACR's
   transaction ID, so nothing is ever counted twice.
 
 Audit trail (data\\ledger\\)
@@ -36,6 +37,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 INBOX = DATA / "cashier"
+DOWNLOADS = Path.home() / "Downloads"    # also checked for ACR's "Financial History_<date>.xlsx" exports
+EXPORT_GLOB = "Financial History_*"
 LEDGER_DIR = DATA / "ledger"
 LEDGER_DB = LEDGER_DIR / "ledger.sqlite"
 SOURCES = LEDGER_DIR / "sources"
@@ -110,10 +113,49 @@ def parse_page(path: Path) -> pd.DataFrame:
     for c in ("money_in", "money_out", "balance"):
         df[c] = df[c].str.replace(r"[$,]", "", regex=True).astype(float)
     df["occurred_local"] = pd.to_datetime(df.date, format="%H:%M:%S %m-%d-%Y").dt.strftime("%Y-%m-%d %H:%M:%S")
+    return _derive(df)
+
+
+EXPORT_HEADER = ["Transaction ID", "Payment Category", "Payment Method", "Description", "Date", "Money In", "Money Out", "Balance"]
+
+
+def parse_export(path: Path) -> pd.DataFrame:
+    """ACR cashier 'Financial History' export (.xlsx, or the same columns as .csv): the whole history in one file.
+    Same fields as the web page; only the date is written year-first ('10:30:42 2026-11-30')."""
+    raw = (pd.read_excel(path, dtype=str) if path.suffix.lower() == ".xlsx" else pd.read_csv(path, dtype=str))
+    if list(raw.columns[:8]) != EXPORT_HEADER:
+        raise ValueError("not an ACR Financial History export (expected columns: " + ", ".join(EXPORT_HEADER) + ")")
+    df = raw.iloc[:, :8].copy()
+    df.columns = ["transaction_id", "category", "method", "description", "date", "money_in", "money_out", "balance"]
+    df = df[df.transaction_id.str.fullmatch(r"\d+", na=False)].copy()
+    for c in ("money_in", "money_out", "balance"):
+        df[c] = df[c].str.replace(r"[$,]", "", regex=True).astype(float)
+    df["description"] = df.description.fillna("")
+    df["occurred_local"] = pd.to_datetime(df.date, format="%H:%M:%S %Y-%m-%d").dt.strftime("%Y-%m-%d %H:%M:%S")
+    return _derive(df)
+
+
+DESC_GAME = r" [A-Z0-9]{2,5} "     # game code before the stakes: HL (hold'em), OM (Omaha), 5OHL, ...
+
+
+def table_from(desc: pd.Series) -> pd.Series:
+    return desc.str.extract(r"TID:\d+ \d+ (.+?)" + DESC_GAME + r"\d+(?:\.\d+)?/\d")[0]
+
+
+def stakes_from(desc: pd.Series) -> pd.Series:
+    """'... Quinter HL 5/10 SessionId:..' -> '5.00/10.00', the same format as the hand database
+    (ACR writes 5/10, 0.5/1, 0.1/0.25 or 0.02/0.05 here)."""
+    s = desc.str.extract(DESC_GAME + r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)\b")
+    out = s[0].astype(float).map("{:.2f}".format) + "/" + s[1].astype(float).map("{:.2f}".format)
+    return out.where(s[0].notna())
+
+
+def _derive(df: pd.DataFrame) -> pd.DataFrame:
+    """Table ID, table name, stakes and session ID from a cash-game description."""
     tid = df.description.str.extract(r"TID:(\d+) (\d+) ")
     df["table_id"] = (tid[0] + " " + tid[1]).where(tid[0].notna())
-    df["table_name"] = df.description.str.extract(r"TID:\d+ \d+ (.+?) (?:HL|NL|PL|FL)\b")[0]
-    df["stakes"] = df.description.str.extract(r"(\d+\.\d+/\d+\.\d+)")[0]
+    df["table_name"] = table_from(df.description)
+    df["stakes"] = stakes_from(df.description)
     df["session_id"] = df.description.str.extract(r"SessionId:(\d+)")[0]
     return df.drop(columns="date")
 
@@ -138,12 +180,15 @@ def import_pages(verbose: bool = True) -> dict:
     seen = {r[0] for r in con.execute("SELECT sha256 FROM import_log WHERE sha256 IS NOT NULL")}
     totals = {"pages": 0, "added": 0, "conflicts": 0, "errors": 0}
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    for page in sorted(list(INBOX.glob("*.html")) + list(INBOX.glob("*.htm"))):
+    pages = [p for p in INBOX.iterdir() if p.is_file() and p.suffix.lower() in (".html", ".htm", ".xlsx", ".csv")]
+    if DOWNLOADS.is_dir():               # ACR exports saved straight to Downloads (only read, never moved)
+        pages += [p for p in DOWNLOADS.glob(EXPORT_GLOB) if p.suffix.lower() in (".xlsx", ".csv")]
+    for page in sorted(pages, key=lambda p: p.stat().st_mtime):
         digest = _sha(page)
         if digest in seen:
             continue
         try:
-            df = parse_page(page)
+            df = parse_export(page) if page.suffix.lower() in (".xlsx", ".csv") else parse_page(page)
         except ValueError as e:
             con.execute("INSERT INTO import_log (run_at, source_name, source_path, sha256, rows_in_file, rows_added, rows_conflicting, note) "
                         "VALUES (?,?,?,?,0,0,0,?)", (now, page.name, str(page), None, f"not imported: {e}"))
@@ -187,6 +232,10 @@ def ledger(con: sqlite3.Connection | None = None) -> pd.DataFrame:
     df = pd.read_sql("SELECT * FROM cashier_tx ORDER BY occurred_local, CAST(transaction_id AS INTEGER)", con)
     if own:
         con.close()
+    # re-derive stakes on read (the stored column is append-only and older rows used a narrower pattern)
+    d = df.description.fillna("")
+    df["stakes"] = stakes_from(d)
+    df["table_name"] = table_from(d).fillna(df.table_name)
     return df
 
 

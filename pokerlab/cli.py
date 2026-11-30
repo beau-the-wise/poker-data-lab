@@ -4,6 +4,7 @@
     python -m pokerlab build                    rebuild the database from the vault
     python -m pokerlab report                   write the summary report and CSV exports
     python -m pokerlab all PATH [PATH ...]      ingest + build + report
+    python -m pokerlab tourney [PATH ...]       tournament hands + results (separate database, data/tourney/)
 
 Add --data-dir DIR to keep the data somewhere other than ./data next to this project.
 This tool makes no network connections.
@@ -28,8 +29,23 @@ def main() -> None:
         sp.add_argument("paths", nargs="+", type=Path, help="hand-history .txt files or folders")
     sub.add_parser("build")
     sub.add_parser("report")
+    sp = sub.add_parser("tourney", help="import tournament hand histories + results summaries (kept separate from cash)")
+    sp.add_argument("paths", nargs="*", type=Path, help="folders/files; omit to just rebuild")
     args = ap.parse_args()
     data_dir = args.data_dir.resolve()
+
+    if args.cmd == "tourney":
+        from . import tourney
+        for line in tourney.import_tourney(args.paths, data_dir):
+            if not line.startswith("already imported"):
+                print(line)
+        c = tourney.build(data_dir)
+        print(f"tournament database built: {c['hands']:,} hands from {c['files']} hand files, {c['tournaments']} results; "
+              f"{c['skipped']} skipped, {c['duplicates']} duplicates, {c['issues']} issues logged")
+        for line in tourney.summary_lines(data_dir):
+            print(line)
+        print(f"  -> {tourney.paths(data_dir)['exports']}")
+        return
 
     if args.cmd in ("ingest", "all"):
         for line in import_files(args.paths, data_dir):

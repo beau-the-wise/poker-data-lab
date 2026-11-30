@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cashier import to_local                                  # noqa: E402
+from pokerlab import tabling                                  # noqa: E402
 from pokerlab.report import build_report                      # noqa: E402
 from pokerlab.storage import build_database, data_paths, import_files   # noqa: E402
 
@@ -66,10 +67,19 @@ def refresh() -> None:
     log = import_files(files, DATA) if files else []
     new = [l for l in log if l.startswith("imported:")]
     print(f"cash files found: {len(files)}   new: {len(new)}")
-    if new or not data_paths(DATA)["db"].exists():
+    db = data_paths(DATA)["db"]
+    code_newer = db.exists() and max(f.stat().st_mtime for f in (ROOT / "pokerlab").glob("*.py")) > db.stat().st_mtime
+    if new or code_newer or not db.exists():     # rebuild after new files OR a pokerlab code change
         c = build_database(DATA)
         print(f"database: {c['hands']:,} hands from {c['files']} files")
         build_report(DATA)
+    # tournaments: separate database (data\tourney), see pokerlab/tourney.py
+    from pokerlab import tourney
+    t_new = [l for l in tourney.import_tourney(SOURCES, DATA) if l.startswith("imported:")]
+    tdb = tourney.paths(DATA)["db"]
+    if t_new or code_newer or not tdb.exists() or db.stat().st_mtime > tdb.stat().st_mtime:
+        c = tourney.build(DATA)
+        print(f"tournaments: {len(t_new)} new files; {c['hands']:,} tournament hands, {c['tournaments']} results")
 
 
 # --------------------------------------------------------------------------- data
@@ -101,9 +111,38 @@ def sessions_table(allh: pd.DataFrame) -> pd.DataFrame:
                                     games=("game", lambda s: ", ".join(s.value_counts().index[:2])))
     t["minutes"] = ((t.end - t.start).dt.total_seconds() / 60).round(0).astype(int)
     t["date"] = to_local(t.start).dt.strftime("%Y-%m-%d %H:%M")
+    t = t.join(tabling_by_session(allh))
     t = t.sort_values("start", ascending=False).reset_index()
     t.index = t.index + 1
     return t
+
+
+TABLING_COLS = (["max_tables", "avg_tables", "tabling_class"]
+                + [f"pct_hands_{b}" for b in tabling.BUCKETS] + [f"min_at_{b}" for b in tabling.BUCKETS]
+                + ["observed_min", "tabling_flags"])
+_tabling_cache: dict = {}
+
+
+def tabling_by_session(allh: pd.DataFrame) -> pd.DataFrame:
+    """Multi-tabling fields for every session (index = session number). Method: pokerlab/tabling.py."""
+    key = (len(allh), allh.played_at_utc.max())
+    if key in _tabling_cache:
+        return _tabling_cache[key]
+    stints = pd.read_csv(data_paths(DATA)["exports"] / "table_stints.csv")
+    stints["start"] = pd.to_datetime(stints.start_utc, utc=True)
+    bounds = allh.groupby("session").played_at_utc.min().sort_index()
+    # a stint never spans two sessions (10-min stint gap < 30-min session gap), so its start time places it
+    stints["session"] = bounds.index[bounds.searchsorted(stints.start, side="right") - 1]
+    by_sess = {s: g.to_dict("records") for s, g in stints.groupby("session")}
+    rows = {}
+    for sid, g in allh.groupby("session"):
+        prof = tabling.session_profile(g.played_at_utc.dt.strftime("%Y-%m-%dT%H:%M:%SZ").tolist(),
+                                       g.tables_open.astype(int).tolist(), by_sess.get(sid, []),
+                                       int((g.table_key == tabling.BLITZ_UNKNOWN).sum()))
+        rows[sid] = {c: prof[c] for c in TABLING_COLS}
+    out = pd.DataFrame.from_dict(rows, orient="index")
+    _tabling_cache[key] = out
+    return out
 
 
 def write_ledger(allh: pd.DataFrame) -> Path:
@@ -113,7 +152,8 @@ def write_ledger(allh: pd.DataFrame) -> Path:
     out_dir = data_paths(DATA)["reports"] / "sessions"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / "sessions.csv"
-    t[["date", "minutes", "hands", "games", "stakes", "net_usd", "net_bb", "rake_usd", "running_net_usd"]].round(2).to_csv(out, index=False)
+    t[["date", "minutes", "hands", "games", "stakes", "net_usd", "net_bb", "rake_usd", "running_net_usd"]
+      + TABLING_COLS].round(2).to_csv(out, index=False)
     return out
 
 
@@ -239,6 +279,29 @@ def chart_png(nl_s: pd.DataFrame) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def stack_section(all_s) -> list[str]:
+    """Automatic check from hand histories alone: does your stack carry over from hand to hand at each table?"""
+    sc = pd.read_csv(data_paths(DATA)["exports"] / "stack_chain.csv", dtype={"hand_id": str, "prev_hand_id": str})
+    sc = sc[sc.hand_id.isin(all_s.hand_id)]
+    P = ["<h2>Stack check</h2>"]
+    if not len(sc):
+        return P + ['<p class="note">Fewer than two hands at any one table, so there was nothing to chain.</p>']
+    n = sc.status.value_counts()
+    bad = sc[sc.status == "CHECK"].merge(all_s[["hand_id", "played_at_utc"]], on="hand_id")
+    P.append(f'<p>{n.get("match", 0)} of {len(sc)} hand-to-hand stacks carried over to the cent · '
+             f'{n.get("top_up", 0)} top-up(s) · {n.get("explained", 0)} explained (blind on a hand you weren\'t dealt) · '
+             + (f'<span class="neg"><b>{len(bad)} to check</b></span>' if len(bad) else '<span class="pos">nothing to check</span>')
+             + '</p>')
+    if len(bad):
+        P.append("<table><tr><th>table</th><th>time</th><th>expected</th><th>actual</th><th>difference</th></tr>")
+        for _, r in bad.iterrows():
+            P.append(f"<tr><td>{html.escape(str(r.table_key))}</td><td>{to_local(r.played_at_utc):%H:%M:%S}</td>"
+                     f"<td>${r.expected:.2f}</td><td>${r.actual:.2f}</td><td>{money(r['diff'])}</td></tr>")
+        P.append("</table><p class='note'>Less money than the previous hand left you with, and not one blind: most likely a "
+                 "hand missing from your history (or you left and re-bought within 10 minutes).</p>")
+    return P
+
+
 def cashier_section(allh, all_s) -> list[str]:
     """Cashier vs hand-history check for the table sessions in this playing session."""
     import cashier
@@ -305,6 +368,7 @@ def build_page(allh, nl, dec, actions, players, sess_no: int) -> Path:
              f'<div class="kpi"><b>{money(row.net_usd / hours)}</b><span>per hour</span></div>'
              f'<div class="kpi"><b>{n / hours:.0f}</b><span>hands per hour</span></div></div>')
     P.append(f'<img alt="running total" style="width:100%" src="data:image/png;base64,{chart_png(all_s)}">')
+    P += stack_section(all_s)
     P += cashier_section(allh, all_s)
 
     if not len(nl_s):
@@ -421,7 +485,7 @@ def main() -> None:
     ledger = write_ledger(allh)
     if a.list:
         t = sessions_table(allh).head(15)
-        print(t[["date", "minutes", "hands", "net_usd", "net_bb", "rake_usd", "stakes"]].round(2).to_string())
+        print(t[["date", "minutes", "hands", "net_usd", "net_bb", "rake_usd", "stakes", "max_tables", "tabling_class"]].round(2).to_string())
         print(f"\nfull log: {ledger}")
         return
     sess = a.session

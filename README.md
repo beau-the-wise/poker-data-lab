@@ -21,6 +21,9 @@ software with something I own, understand and can verify.
 | **Reviews each session** | One double-click after playing produces a review page: results, time, hands per hour, rake, playing-style stats against your own baseline (with significance testing), big-pot replays and a leak watch. |
 | **Keeps an audit trail** | Cashier transactions go into an append-only SQLite ledger (enforced by triggers). Every source file is stored read-only under its SHA-256 fingerprint, and every import is logged. |
 | **Reconciles to the cent** | Each table session's cashier buy-in/cash-out is matched against its hand histories. Cent-level differences are explained (a blind posted on a hand you weren't dealt) or flagged. |
+| **Stack check every session** | Your stack must carry over from hand to hand at each table. Missing hands are flagged automatically, with no cashier page needed. Cashier pages saved to Downloads are picked up on their own. |
+| **Tournaments** | Tournament hands go through the same parser and money check, plus results, buy-ins and ROI from ACR's own summaries. Kept separate from cash. See [TOURNAMENTS_AND_STACK_CHECK.md](TOURNAMENTS_AND_STACK_CHECK.md). |
+| **Detects multi-tabling** | Works out how many tables were running at each hand and in each session (1, 2, 3, 4+), using only hand start times and table names. Checked against cashier sit-down/leave times. See [MULTI_TABLING.md](MULTI_TABLING.md). |
 | **Supports analysis** | Notebooks for tendencies by position, a then-vs-now comparison, and a starting-hand deep-dive. The decision-level export is built to avoid outcome leakage for modelling. |
 
 ## How it fits together
@@ -79,7 +82,7 @@ data/              (not in git) vault, databases, exports, reports, ledger
 
 ## Scope and limits
 
-- Winning Poker Network cash games. Tournaments and other sites are not supported yet.
+- Winning Poker Network cash games and tournaments ("All-in or Fold" format excluded). Other sites are not supported yet.
 - After-play analysis only: it is not a HUD, a real-time aid or a bot, and it never reads or controls a poker client.
 - All personal data lives in `data/`, which is excluded from version control.
 
