@@ -80,6 +80,8 @@ def refresh() -> None:
     if t_new or code_newer or not tdb.exists() or db.stat().st_mtime > tdb.stat().st_mtime:
         c = tourney.build(DATA)
         print(f"tournaments: {len(t_new)} new files; {c['hands']:,} tournament hands, {c['tournaments']} results")
+        import tourney_review
+        print(f"tournament review: {tourney_review.build_page(*tourney_review.load())}")
 
 
 # --------------------------------------------------------------------------- data
@@ -230,7 +232,10 @@ def replay(hid, nl, actions, players) -> str:
     boards = {"flop": h.flop, "turn": h.turn, "river": h.river}
     for street, g in a.groupby("street", sort=False):
         b = boards.get(street)
-        lines.append(f"  {street.upper():8}{'  [' + b + ']' if isinstance(b, str) else ''}  pot {g.pot_before_bb.iloc[0]:.1f} bb")
+        # pot when the first real decision is made: blinds and antes already posted
+        played = g[~g.action.str.startswith("post")]
+        pot = (played if len(played) else g).pot_before_bb.iloc[0]
+        lines.append(f"  {street.upper():8}{'  [' + b + ']' if isinstance(b, str) else ''}  pot {pot:.1f} bb")
         for _, r in g.iterrows():
             if r.action.startswith("post") or (street == "preflop" and r.action == "fold" and not r.is_hero):
                 continue

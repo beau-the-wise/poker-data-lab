@@ -69,6 +69,8 @@ python tools/cashier.py
 ```
 
 On Windows, `Review last session.bat` and `Open notebooks.bat` do the same with a double-click.
+`Tournament review.bat` imports tournament files and opens the tournament review: the answer first, then the
+biggest leak with example hands, where the money went, and what to work on (`tools/tourney_review.py`).
 
 ## Project layout
 
