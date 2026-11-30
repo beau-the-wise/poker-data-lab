@@ -1,188 +1,86 @@
 # Poker Data Lab
 
-A private, local-first lab for studying **your own completed** No-Limit Hold'em hands.
-It turns hand-history text files into a clean SQLite database and CSV files, then writes a
-descriptive report. Everything runs offline with the Python standard library: no installs,
-no network calls, no cloud.
+**A local-first poker tracker with an auditable money trail.** It turns raw online poker hand
+histories into a clean SQLite database, reviews every session automatically, and reconciles
+results against the site's own cashier records to the cent. Built to replace paid tracking
+software with something I own, understand and can verify.
 
-**What it is not.** It's not a HUD, a real-time helper, a bot, or a scraper, and it doesn't
-read or control any poker client. It only reads text files after you've finished playing.
+![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-append--only%20ledger-003B57?logo=sqlite&logoColor=white)
+![pandas](https://img.shields.io/badge/pandas-3.0-150458?logo=pandas&logoColor=white)
+![Jupyter](https://img.shields.io/badge/Jupyter-notebooks-F37626?logo=jupyter&logoColor=white)
 
 ---
 
-## Quick start (Windows, macOS, Linux)
+## What it does
 
-Requires Python 3.9 or newer. Run these from inside the `poker-data-lab` folder:
+| | |
+|---|---|
+| **Parses hand histories** | Winning Poker Network cash games (NLHE, PLO and more), with side pots, run-it-twice, bomb pots and all-in cash-outs. Unrecognised lines are logged, never guessed at. |
+| **Checks the money on every hand** | Chips in − uncalled bets = paid out + rake + jackpot fee, in integer cents. Tested on ~13,000 real hands: every one balances. |
+| **Reviews each session** | One double-click after playing produces a review page: results, time, hands per hour, rake, playing-style stats against your own baseline (with significance testing), big-pot replays and a leak watch. |
+| **Keeps an audit trail** | Cashier transactions go into an append-only SQLite ledger (enforced by triggers). Every source file is stored read-only under its SHA-256 fingerprint, and every import is logged. |
+| **Reconciles to the cent** | Each table session's cashier buy-in/cash-out is matched against its hand histories. Cent-level differences are explained (a blind posted on a hand you weren't dealt) or flagged. |
+| **Supports analysis** | Notebooks for tendencies by position, a then-vs-now comparison, and a starting-hand deep-dive. The decision-level export is built to avoid outcome leakage for modelling. |
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    A[Hand-history .txt files<br/>poker client / HM3 archive] -->|read-only copy<br/>SHA-256 vault| B[pokerlab parser]
+    B --> C[(lab.sqlite<br/>hands, actions,<br/>results)]
+    D[Saved cashier pages] -->|append-only import| E[(ledger.sqlite<br/>transactions,<br/>import log)]
+    C --> F[session_review.py]
+    E --> G[cashier.py<br/>reconciliation]
+    C --> G
+    G --> F
+    F --> H[Session review page<br/>+ sessions.csv]
+    C --> I[Jupyter notebooks]
+```
+
+## Design decisions
+
+- **Originals are never touched.** Files are copied into a vault, fingerprinted and marked read-only. The analysis database is disposable and always rebuilt from the vault, so a parser fix means "rebuild", not "re-import".
+- **Money as integer cents.** Floating point can't represent most cent values exactly, and the per-hand money check relies on exact arithmetic.
+- **Replay, don't trust.** Hand histories record what happened, not the pot size or amount to call at each decision. The parser replays every action the way a dealer tracks the pot, and stores the state *before* each decision.
+- **Append-only ledger.** SQLite triggers reject `UPDATE` and `DELETE` on the cashier ledger and import log. Re-imports are de-duplicated by transaction ID; a conflicting value is logged, never overwritten.
+- **Crash-safe imports.** The manifest is written atomically after every file, and leftovers from an interrupted run are verified by fingerprint and recovered.
+- **Privacy by design.** The database stores no screen names: you are `HERO` and opponents are `OPP` plus a seat within one hand, so the data can't be used to profile individual players. Notebook outputs are stripped by a git filter before every commit.
+- **No network, minimal dependencies.** The parser uses only the Python standard library. Nothing makes network calls.
+
+## Quick start
+
+Requires Python 3.9+ (built on 3.14). From the project folder:
 
 ```bash
-# 1. import your hand-history files (a folder or individual .txt files), build, and report
-python -m pokerlab all "C:\path\to\your\HM3 export folder"
+python -m pip install -r requirements.txt
 
-# later: add new files (already-imported files are recognised and skipped)
-python -m pokerlab ingest "C:\path\to\new files"
+# import hand histories, build the database, write the summary report
+python -m pokerlab all "C:\path\to\hand histories"
 
-# rebuild the database from the stored copies (e.g. after a parser change)
-python -m pokerlab build
+# review your latest session (also imports new files and cashier pages)
+python tools/session_review.py
 
-# regenerate the report and CSV exports
-python -m pokerlab report
+# cashier ledger + reconciliation on its own
+python tools/cashier.py
 ```
 
-Output goes to `data/` next to the code. You can change that with `--data-dir D:\somewhere`.
+On Windows, `Review last session.bat` and `Open notebooks.bat` do the same with a double-click.
 
-## Day-to-day (session review + cashier ledger)
-
-1. Play, then **close ACR** (it flags any running `python.exe`).
-2. Double-click **`Review last session.bat`**. It imports new cash-game files from `C:\ACR Poker\handHistory`
-   and `C:\HM3Archive`, imports any new cashier pages, and opens a review of your latest session.
-3. Now and then, in ACR's cashier, save the transaction-history page into **`data\cashier\`**. Overlaps are
-   fine (keyed by transaction ID). Every table session is then checked against your hand histories.
-
-Audit trail lives in `data\ledger\`: `ledger.sqlite` (append-only cashier ledger + import log + conflicts),
-`sources\` (read-only copies of every imported page), `cashier_transactions.csv`, `reconciliation.csv`.
-Sessions with time, results and rake: `data\reports\sessions\sessions.csv`. See `tools\cashier.py` and
-`tools\session_review.py` for details.
-
-## Supported input
-
-**Format:** Hold'em Manager 3 exports of Winning Poker Network (ACR) cash-game hands, as in
-`MyHM3Database.<date>.WPN.Hand1-1000.txt`. Every line shape in the parser was taken from
-real sample files, nothing was guessed. Those files contained:
-
-- NLHE (main focus), plus PLO, 5-card PLO Hi/Lo, NL Omaha and one fixed-limit hand. All of these
-  are parsed, but the report analyses **NLHE only**.
-- Antes, bomb pots, run-it-twice, side pots, all-in cash-outs, dead/missed-blind posts, players
-  sitting out or waiting for the big blind, and screen names that contain spaces.
-
-Other sites, other exporters and ClubWPT Gold are **not supported**. Any line the parser
-doesn't recognise is logged in `parse_issues` rather than guessed at. Only add ClubWPT Gold if
-you have an official export *and* its rules allow this kind of after-play analysis.
-
-## Where your data lives
+## Project layout
 
 ```
-data/
-  raw/            byte-for-byte, read-only copies of imported files (+ manifest.json with SHA-256)
-  lab.sqlite      the database (disposable: always rebuilt from raw/)
-  exports/        full tables as CSV, for pandas / R / scikit-learn
-  reports/        summary.md plus each summary table as CSV
+pokerlab/          parser, replay engine, storage, report (standard library only)
+tools/             session_review.py, cashier.py, strip_notebook_output.py (git filter)
+notebooks/         01 first look · 02 then vs now · 03 starting-hand deep-dive
+PARSER.md          full parser documentation: formats, tables, design notes, known limits
+data/              (not in git) vault, databases, exports, reports, ledger
 ```
 
-Your original files are only ever **read**. The tool copies each one into `data/raw/`, names
-the copy by its SHA-256 fingerprint, checks the copy matches, and marks it read-only.
+## Scope and limits
 
-`data/raw/` still contains everyone's screen names, because the originals do. Keep the
-`data/` folder private, and don't put it in a synced or shared folder such as OneDrive
-or a public GitHub repo. The included `.gitignore` already excludes it.
+- Winning Poker Network cash games. Tournaments and other sites are not supported yet.
+- After-play analysis only: it is not a HUD, a real-time aid or a bot, and it never reads or controls a poker client.
+- All personal data lives in `data/`, which is excluded from version control.
 
----
-
-## How it works (design choices in plain language)
-
-**1. Split and match known line shapes** (`pokerlab/parser_wpn.py`)
-A file is cut into hands at each `Hand #` line. Each line is matched against a list of known
-patterns ("X raises $A to $B", "Uncalled bet ($X) returned to Y", ...). Screen names can contain
-spaces, so the parser matches names against that hand's seat list instead of splitting on spaces.
-
-**2. Money in integer cents**
-$0.07 is stored as 7. Floating-point numbers can't represent most cents exactly, and this
-project relies on an exact money check (point 4).
-
-**3. Replay each hand to rebuild the decision context** (`pokerlab/features.py`)
-A hand history only says what happened. The things you need to study a decision aren't
-printed: pot size, amount to call, stacks, how many raises came before. The tool replays every
-action in order, the way a dealer tracks the pot, and saves those values **as they were just
-before each action**.
-
-Two WPN quirks this handles:
-- In `raises $A to $B`, only `$B` (the total for the street) is reliable. An open shows up as
-  `raises $1.43 to $1.43`. So the money added is `B − what the player already had in`.
-- `posts dead $0.07` at 2¢/5¢ is a combined post: 2¢ dead and 5¢ live. `posts dead $0.02` is
-  dead money only.
-
-**4. A money check on every hand**
-For each hand: *money everyone put in − uncalled bets returned* must equal *what was paid out
-+ rake + jackpot fee*, to the cent. A hand that fails is still stored, but it's flagged and left
-out of the analysis. On the sample data, all **12,958 / 12,958** loaded hands pass.
-
-**5. Report problems, never drop them silently**
-Each problem goes into the `parse_issues` table with a severity:
-- `error`: the hand was skipped (for example, you weren't dealt in).
-- `warning`: the hand was loaded but is excluded from the analysis.
-- `info`: nothing to do.
-
-The original line is saved with names replaced by `<HERO>` / `<seat3>`.
-
-**6. Opponents stay anonymous, and can't be profiled**
-The database never stores screen names. You're `HERO`. Every opponent is `OPP` plus a seat
-and position *within one hand*. There's deliberately **no stable opponent ID**, so the data
-can't be used to build a profile of any particular player. It's about your decisions.
-
-**7. Separate decisions from outcomes (to avoid leakage)**
-Outcomes (net won, showdown) are in their own table, `hand_results`. The ML-ready file
-`exports/hero_decisions.csv` holds only information available *at the moment of each decision*.
-For example, "was hero the preflop aggressor" is left blank on preflop rows, because during a
-preflop decision it would partly reveal that same decision.
-
-**8. Rebuildable database**
-`lab.sqlite` is always rebuilt from `data/raw/`. If the parser improves, run `build` and every
-hand is re-parsed the same way.
-
-## The tables
-
-| table | one row per | key columns |
-|---|---|---|
-| `hands` | hand | time, game, stakes, table size, hero position & cards, board, hero VPIP/PFR/3-bet flags, `analysis_ok` |
-| `hand_players` | dealt-in seat | `HERO`/`OPP`, position, starting stack (bb), cards shown at showdown |
-| `actions` | betting action (anyone's) | street, position, action, amount, pot before, to call, stack/effective stack (bb), raises before, `facing` |
-| `hand_results` | hand | hero invested / collected / net ($ and bb), showdown, rake, money-check result |
-| `parse_issues` | problem found | severity, code, redacted line |
-| `source_files` | imported file | original name, SHA-256 |
-
-Notes:
-- Pot sizes are **before rake**. The site's own "Main pot" lines show the pot after rake.
-- `facing` preflop is `unopened` / `limped` / `facing_open` / `facing_3bet` / `facing_4bet_plus`.
-  Postflop it's `no_bet` / `facing_bet` / `facing_raise` / `facing_3bet_plus`.
-- `size_pct_pot`: for a bet it's bet ÷ pot. For a raise it's the extra amount beyond a call ÷ the
-  pot after calling.
-- Positions: the players who actually posted the blinds are SB/BB. The others are labelled from
-  the button backwards (BTN, CO, HJ, LJ) and from the front (UTG, UTG+1...). In a 6-max game
-  with 6 players that's UTG, HJ, CO, BTN, SB, BB.
-
-## Using the data
-
-**pandas**
-```python
-import pandas as pd, sqlite3
-con = sqlite3.connect("data/lab.sqlite")
-dec = pd.read_sql("SELECT * FROM actions a JOIN hands h USING(hand_id) WHERE a.is_hero=1", con)
-# or simply: dec = pd.read_csv("data/exports/hero_decisions.csv")
-dec.groupby(["street", "facing"])["action"].value_counts(normalize=True)
-```
-
-**R**
-```r
-library(DBI); con <- dbConnect(RSQLite::SQLite(), "data/lab.sqlite")
-hands <- dbGetQuery(con, "SELECT * FROM hands WHERE game='NLHE' AND analysis_ok=1 AND is_bomb_pot=0")
-# or: read.csv("data/exports/hero_decisions.csv")
-```
-
-## How to check the results yourself
-
-1. **Spot-check a hand.** Pick a `hand_id`, open the original file at `hands.start_line`, and
-   compare it with `SELECT * FROM actions WHERE hand_id='...' ORDER BY seq`. Check that
-   pot_before and to_call match what you'd work out by hand.
-2. **Money check.** `SELECT SUM(accounting_ok), COUNT(*) FROM hand_results;` should be equal.
-3. **Compare with HM3.** Filter HM3 to the same hands (NLHE, same dates). Hand counts, VPIP,
-   PFR and total bb won should be close. HM3 may define some stats slightly differently, and
-   this tool excludes bomb pots from the analysis.
-4. **Read `parse_issues`.** In the sample data it only contains 2 hands where you weren't dealt in.
-
-## Known limits
-
-- **All-in cash-outs:** the cash-out amount is added to your net, but it's 5 hands with an
-  unclear payout rule. Check them in HM3 if exact totals matter.
-- **Dead button:** if the button seat is empty, the last player before the blinds is still
-  labelled BTN.
-- **Positions in Omaha/limit games:** computed, but those games are outside the report's scope.
-- **Run-it-twice:** the `flop/turn/river` columns hold board 1. Board 2 is in `board2`.
+See **[PARSER.md](PARSER.md)** for the full technical documentation.

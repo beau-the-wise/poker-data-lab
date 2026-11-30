@@ -1,0 +1,2 @@
+# Notebooks: strip outputs (personal results) when committing; local files keep them.
+*.ipynb filter=stripoutput
