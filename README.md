@@ -30,6 +30,19 @@ python -m pokerlab report
 
 Output goes to `data/` next to the code. You can change that with `--data-dir D:\somewhere`.
 
+## Day-to-day (session review + cashier ledger)
+
+1. Play, then **close ACR** (it flags any running `python.exe`).
+2. Double-click **`Review last session.bat`**. It imports new cash-game files from `C:\ACR Poker\handHistory`
+   and `C:\HM3Archive`, imports any new cashier pages, and opens a review of your latest session.
+3. Now and then, in ACR's cashier, save the transaction-history page into **`data\cashier\`**. Overlaps are
+   fine (keyed by transaction ID). Every table session is then checked against your hand histories.
+
+Audit trail lives in `data\ledger\`: `ledger.sqlite` (append-only cashier ledger + import log + conflicts),
+`sources\` (read-only copies of every imported page), `cashier_transactions.csv`, `reconciliation.csv`.
+Sessions with time, results and rake: `data\reports\sessions\sessions.csv`. See `tools\cashier.py` and
+`tools\session_review.py` for details.
+
 ## Supported input
 
 **Format:** Hold'em Manager 3 exports of Winning Poker Network (ACR) cash-game hands, as in

@@ -1,5 +1,16 @@
+# --- private data: never commit (hand histories contain other players' screen names) ---
 data/
+legacy/
+datasets/
+
+# --- personal documents (study plans, project write-ups); keep the repo to code ---
+study/
+docs/
+
+# --- Python / Jupyter clutter ---
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
 *.sqlite
 *.building
+*.tmp

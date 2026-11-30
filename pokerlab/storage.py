@@ -106,8 +106,18 @@ def _load_manifest(p: dict) -> List[dict]:
     return []
 
 
+def _save_manifest(p: dict, manifest: List[dict]) -> None:
+    """Write the manifest atomically: a crash mid-write can never leave a truncated file."""
+    tmp = p["manifest"].with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    os.replace(tmp, p["manifest"])
+
+
 def import_files(sources: Iterable[Path], data_dir: Path) -> List[str]:
-    """Copy hand-history files into the vault. Returns human-readable log lines."""
+    """Copy hand-history files into the vault. Returns human-readable log lines.
+
+    Crash-safe: the manifest is saved after every file, and a copy left behind by an interrupted
+    run is reused if its fingerprint checks out (or replaced if it was cut short)."""
     p = data_paths(data_dir)
     p["raw"].mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(p)
@@ -129,10 +139,16 @@ def import_files(sources: Iterable[Path], data_dir: Path) -> List[str]:
             continue
         stored = f"{digest[:16]}__{f.name}"
         dest = p["raw"] / stored
-        shutil.copy2(f, dest)                       # read the original, write a copy
-        os.chmod(dest, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)   # copy is read-only
-        if sha256_of(dest) != digest:
-            raise RuntimeError(f"copy verification failed for {f}")
+        if dest.exists() and sha256_of(dest) == digest:
+            log.append(f"recovered copy from an interrupted run: {f.name}")
+        else:
+            if dest.exists():                        # partial copy from an interrupted run
+                os.chmod(dest, stat.S_IWRITE | stat.S_IREAD)
+                dest.unlink()
+            shutil.copy2(f, dest)                   # read the original, write a copy
+            os.chmod(dest, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)   # copy is read-only
+            if sha256_of(dest) != digest:
+                raise RuntimeError(f"copy verification failed for {f}")
         manifest.append({
             "original_name": f.name,
             "stored_name": stored,
@@ -141,8 +157,8 @@ def import_files(sources: Iterable[Path], data_dir: Path) -> List[str]:
             "imported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
         known.add(digest)
+        _save_manifest(p, manifest)                 # after every file, not just at the end
         log.append(f"imported: {f.name}")
-    p["manifest"].write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return log
 
 
