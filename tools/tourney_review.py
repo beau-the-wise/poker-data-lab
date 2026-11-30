@@ -6,8 +6,8 @@
 Story order
   1. The answer          one paragraph: what the data says and what to work on
   2. Bottom line         true result from the cashier (includes promotions), results over time
-  3. Fix #1: 10-15 bb    the leak that touches every tournament: folding instead of calling/jamming
-  4. Where money went    buy-in levels, the $61+ story (variance + one series month), deep-run math
+  3. Where money went    buy-in levels, the $61+ story (variance + one heavy month, re-entries), deep-run math
+  4. 10-15 bb check      folding more when short: mostly correct per the equity model in notebook 06; what's left
   5. What to do next     concrete study and game-selection actions, and the numbers to watch
   6. Notes               data sources and limits
 
@@ -198,11 +198,12 @@ def build_page(t, hands, actions, players, first) -> Path:
 
     # 1. the answer
     P.append("<h2>The answer</h2>")
-    P.append(f"<p><b>Your $5–60 results are strong, the $61+ losses are mostly one missing deep run plus one heavy month, "
-             f"and the leak worth fixing first shows up in every tournament: at 10–15 bb you fold hands you'd play at 15 bb+.</b></p>"
-             f"<p>In the big blind facing one normal (not all-in) open at 10–15 bb you fold <b>{f_mid:.0f}%</b>, against <b>{f_deep:.0f}%</b> "
-             f"at 15–40 bb, while the price to continue is the same (about 1 bb more into an anted pot). That gap is bigger than chance "
-             f"would explain (z = {z_bb:.1f}, {len(bb_mid)} spots). Every seat folds more at 10–15 bb, and it's strongest at $61+, where it costs the most.</p>")
+    P.append(f"<p><b>Your $5–60 results are strong. The $61+ losses are mostly one missing deep run plus one heavy month. "
+             f"The biggest lever is which tournaments you enter, and how many re-entries, more than any single in-game leak.</b></p>"
+             f"<p>The one in-game pattern that stood out, folding more at 10–15 bb ({f_mid:.0f}% in the big blind vs {f_deep:.0f}% deeper), "
+             f"was checked hand by hand with a jam-or-fold equity model (notebook 06). Most of those folds are correct: short stacks lose the "
+             f"implied odds that make weak hands playable deeper. What's left is small: a handful of big-blind defends and a few "
+             f"blind-vs-steal jams.</p>")
 
     # 2. bottom line
     P.append("<h2>1 · Bottom line</h2>")
@@ -224,10 +225,14 @@ def build_page(t, hands, actions, players, first) -> Path:
     P.append('<p class="note">The cashier is the money source of truth: it also covers tournaments with no summary file and counts '
              'ticket entries as no cash spent. The summaries give finishing places, which is what the rest of this page uses.</p>')
 
-    # 3. fix #1
-    P.append("<h2>2 · Fix #1: stop folding at 10–15 bb</h2>")
-    P.append("<p>Around 15 bb you switch to jam-or-fold. The calls you used to make disappear, but your jamming range doesn't "
-             "widen to replace them, so the difference turns into folds.</p>")
+    # 3. the 10-15 bb check (built here, placed after "where the money went")
+    i_drill = len(P)
+    P.append("<h2>3 · Checked: folding at 10–15 bb</h2>")
+    P.append("<p>Around 15 bb you switch to jam-or-fold, so you fold more often than with deeper stacks. A hand-by-hand check "
+             "(notebook 06) found that's <b>mostly correct</b>. In the four most common blind-vs-steal spots, none of your folds were "
+             "hands an unexploitable jam chart would play. Your jams were mostly profitable. What's left: about ten big-blind "
+             "defends (any ace, and suited or connected hands, against late opens), plus extra jams from the blinds that would "
+             "work while your image stays tight. Total: under 0.1 bb per spot.</p>")
     P.append("<table><tr><th>facing one normal open</th>" + "".join(f"<th>{html.escape(d)}</th>" for d in DEPTH_LABELS) + "</tr>")
     for seat in SEATS:
         cells = []
@@ -247,8 +252,8 @@ def build_page(t, hands, actions, players, first) -> Path:
              f'{rate(sb[sb.depth.isin(["15-25 bb", "25-40 bb", "40 bb+"])].action, "fold"):.0f}% at 15 bb+.</p>')
 
     by_band = vo[vo.depth == "10-15 bb"].groupby("band").action.apply(lambda s: (rate(s, "fold"), len(s)))
-    P.append("<p>It gets worse as buy-ins rise: " + ", ".join(
-        f"{b}: <b>{v[0]:.0f}%</b> folds ({v[1]} spots)" for b, v in by_band.items()) + " at 10–15 bb facing a normal open.</p>")
+    P.append("<p class='note'>By buy-in: " + ", ".join(
+        f"{b}: {v[0]:.0f}% folds ({v[1]} spots)" for b, v in by_band.items()) + " at 10–15 bb facing a normal open.</p>")
 
     # examples
     ex = bb_mid[bb_mid.action == "fold"].assign(score=lambda d: d.hero_hand_class.map(continue_score))
@@ -256,8 +261,8 @@ def build_page(t, hands, actions, players, first) -> Path:
     others = mid[(mid.hero_position != "BB") & (mid.action == "fold")].assign(score=lambda d: d.hero_hand_class.map(continue_score))
     ex = pd.concat([ex, others.sort_values("score", ascending=False).head(1)])
     if len(ex):
-        P.append("<h3>What it looks like</h3><p class='note'>The strongest hands you folded facing one normal open at 10–15 bb. "
-                 "Amounts are in big blinds; antes are already in the pot.</p>")
+        P.append("<h3>The closest calls</h3><p class='note'>The strongest hands you folded facing one normal open at 10–15 bb. "
+                 "The ace-high big-blind folds are the clearest defends. Amounts are in big blinds; antes are already in the pot.</p>")
         nlx = hands.assign(stakes=hands.stakes)
         for hid in ex.hand_id:
             try:
@@ -265,8 +270,11 @@ def build_page(t, hands, actions, players, first) -> Path:
             except Exception:
                 continue
 
+    drill = P[i_drill:]
+    del P[i_drill:]
+
     # 4. where the money went
-    P.append("<h2>3 · Where the money went</h2>")
+    P.append("<h2>2 · Where the money went</h2>")
     tiers = pd.cut(t.cost, [-0.01, 0, 5, 15, 35, 60, 120, 1e9], labels=["free", "<$5", "$5–15", "$16–35", "$36–60", "$61–120", "$120+"])
     P.append("<table><tr><th>buy-in</th><th>entries</th><th>cashed</th><th>top 10%</th><th>net</th><th>ROI</th></tr>")
     for name, g in t.groupby(tiers, observed=True):
@@ -284,28 +292,35 @@ def build_page(t, hands, actions, players, first) -> Path:
     P.append(f"<ul><li><b>One month.</b> {wm_label}: {len(feb)} entries, {(feb.cost >= HIGH).sum()} of them at $61+ and "
              f"{(feb.entry_id.astype(int) > 1).sum()} re-entries, net {money(feb.net.sum())}: "
              f"{100 * feb[feb.cost >= HIGH].net.sum() / hi.net.sum():.0f}% of all $61+ losses came from this one month.</li>"
-             f"<li><b>The 10–15 bb leak is strongest here</b> (see above), at exactly the stakes where each chip is worth the most.</li></ul>")
+             f"<li><b>Re-entries:</b> {(t.entry_id.astype(int) > 1).sum()} of your {len(t)} entries were re-entries, costing "
+             f"${t[t.entry_id.astype(int) > 1].cost.sum():,.0f} in extra buy-ins.</li></ul>")
     P.append(f'<p class="note">{len(t)} entries is a small sample for tournaments. Without your three biggest scores, ROI is '
              f'{100 * (t.net.sum() - t.nlargest(3, "won").net.sum()) / (t.cost.sum() - t.nlargest(3, "won").cost.sum()):+.0f}%. '
              f'Treat buy-in results as where the money went, not as proof of skill at each level.</p>')
+    P += drill
 
     # 5. what to do
     P.append("<h2>4 · What to do next</h2><ol>"
-             "<li><b>Drill 10–15 bb.</b> Study big-blind defence and reshove (re-jam) ranges at 10–15 bb against one open, "
-             "with a push/fold chart that includes antes. The goal isn't more calling in general. It's replacing folds with "
-             "the right mix of calls and jams.</li>"
-             "<li><b>Set a rule for series.</b> Decide in advance how many $61+ entries and re-entries a series month gets, "
+             "<li><b>Set a rule for series and shots.</b> Decide in advance how many $61+ entries and re-entries a month gets, "
              f"as a share of your tournament bankroll. {wm_label} had no ceiling.</li>"
-             "<li><b>Keep the base at $5–60.</b> That's where your results are strong. Take shots above it on purpose, not by drift.</li></ol>")
-    watch = []
-    for label, g in (("all seats", mid), ("big blind", bb_mid)):
-        yr = g.assign(y=g.played_at_utc.str[:4]).groupby("y").action.apply(lambda s: f"{rate(s, 'fold'):.0f}% ({len(s)})")
-        watch.append(f"<tr><td>{label}</td>" + "".join(f"<td>{yr.get(y, '–')}</td>" for y in sorted(first.played_at_utc.str[:4].unique())) + "</tr>")
-    years = sorted(first.played_at_utc.str[:4].unique())
-    P.append("<h3>Numbers to watch</h3><table><tr><th>fold vs one normal open at 10–15 bb</th>" + "".join(f"<th>{y}</th>" for y in years) + "</tr>"
-             + "".join(watch) + f"</table><p class='note'>Your own level at 15–40 bb is about {f_deep:.0f}% in the big blind and "
-             f"{all_deep:.0f}% across all seats. Moving the 10–15 bb numbers toward those is the target. This page recomputes them "
-             f"every time it's built.</p>")
+             "<li><b>Keep the base at $5–60.</b> That's where your results are strong. Take shots above it on purpose, not by drift.</li>"
+             "<li><b>Small fix at 10–15 bb.</b> Defend the big blind with any ace and with suited or connected hands against late "
+             "opens, and learn the four blind-vs-steal jam charts in notebook 06. Don't add jams against early-position opens.</li></ol>")
+    t["year"] = t.start_utc.str[:4]
+    years = sorted(t.year.unique())
+    yr = t.groupby("year")
+    lines = {
+        f"entries at ${HIGH}+ (share of spend)": yr.apply(lambda g: f"{(g.cost >= HIGH).sum()} ({100 * g[g.cost >= HIGH].cost.sum() / max(g.cost.sum(), 1):.0f}%)", include_groups=False),
+        "re-entries (share of entries)": yr.apply(lambda g: f"{(g.entry_id.astype(int) > 1).sum()} ({100 * (g.entry_id.astype(int) > 1).mean():.0f}%)", include_groups=False),
+        "worst month (net)": yr.apply(lambda g: money(g.groupby(g.start_utc.str[:7]).net.sum().min()), include_groups=False),
+    }
+    bbm = bb_mid.assign(y=bb_mid.played_at_utc.str[:4]).groupby("y").action.apply(lambda s: f"{rate(s, 'fold'):.0f}% ({len(s)})")
+    rows = "".join(f"<tr><td>{k}</td>" + "".join(f"<td>{v.get(y, '–')}</td>" for y in years) + "</tr>" for k, v in lines.items())
+    rows += "<tr><td>big blind folds vs one open at 10–15 bb</td>" + "".join(f"<td>{bbm.get(y, '–')}</td>" for y in years) + "</tr>"
+    P.append("<h3>Numbers to watch</h3><table><tr><th></th>" + "".join(f"<th>{y}</th>" for y in years) + "</tr>" + rows +
+             "</table><p class='note'>The first three are where the money is: keep $61+ spend and re-entries inside the limits you set. "
+             "For the last one, some extra folding when short is correct, so the goal isn't your deep-stack level. It's to stop folding "
+             "aces and suited or connected hands in the big blind against late opens. Recomputed every time this page is built.</p>")
 
     # 6. notes
     P.append("<h2>Notes</h2><p class='note'>Hands: ACR tournament hand histories, parsed by the same parser and money check as cash "
