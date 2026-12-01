@@ -78,13 +78,17 @@ On Windows, `Review last session.bat` and `Open notebooks.bat` do the same with 
 biggest leak with example hands, where the money went, and what to work on (`tools/tourney_review.py`).
 `Log live session.bat` logs a live session and opens the live review (`tools/live_log.py`; run
 `python tools/live_log.py --help` for list, fix and void).
+`Ladder simulations.bat` runs 1,000 simulated futures climbing the stakes ladder ($5.50 → $55 tournaments, built from
+your real $5–60 results; 2¢/5¢ → 25¢/50¢ cash, built from your own spread) and opens a report with bankroll and
+stake-mix charts at 1k/5k/10k entries and 1k–100k hands (`tools/ladder_sims.py` exports the inputs, `tools/ladder_sims.R`
+simulates and draws them with ggplot2; needs R with ggplot2, dplyr, tidyr and scales).
 
 ## Project layout
 
 ```
 pokerlab/          parser, replay engine, storage, report (standard library only)
-tools/             session_review.py, cashier.py, tourney_review.py, live_log.py, strip_notebook_output.py (git filter)
-notebooks/         01 first look · 02 then vs now · 03 starting-hand deep-dive
+tools/             session_review.py, cashier.py, tourney_review.py, live_log.py, ladder_sims.py + .R, strip_notebook_output.py (git filter)
+notebooks/         01 first look · 02 then vs now · 03 starting-hand deep-dive · 04 full picture · 05 variance · 06 10–15bb drill · 07 roadmap
 PARSER.md          full parser documentation: formats, tables, design notes, known limits
 data/              (not in git) vault, databases, exports, reports, ledger
 ```

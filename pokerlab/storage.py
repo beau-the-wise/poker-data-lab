@@ -254,7 +254,28 @@ def build_database(data_dir: Path) -> dict:
     _insert(cur, "stack_chain", stackchain.check(cur))       # needs table_key from _add_tabling
     con.commit()
     con.close()
-    if p["db"].exists():
-        p["db"].unlink()
-    tmp.rename(p["db"])
+    replace_db(tmp, p["db"])
     return counts
+
+
+def replace_db(tmp: Path, db: Path) -> None:
+    """Swap a freshly built database in for the old one.
+
+    Normally a plain atomic rename. On Windows that fails while anything else has the old file open (a Jupyter
+    kernel, a DB browser), so the fallback copies the new contents into the existing file with SQLite's backup API,
+    which works while other connections are open, as long as none of them is mid-write.
+    """
+    try:
+        os.replace(tmp, db)
+        return
+    except PermissionError:
+        pass
+    src, dst = sqlite3.connect(tmp), sqlite3.connect(db, timeout=30)
+    try:
+        src.backup(dst)
+    except sqlite3.OperationalError as e:
+        raise RuntimeError(f"{db.name} is busy in another program ({e}). Close Jupyter or any database viewer "
+                           f"and run this again. The new build is kept at {tmp}.") from e
+    finally:
+        src.close(); dst.close()
+    tmp.unlink()

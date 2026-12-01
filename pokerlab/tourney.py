@@ -30,7 +30,7 @@ from typing import Iterable, List, Optional
 
 from .features import build_rows
 from .parser_wpn import Issue, parse_hand, split_hands
-from .storage import SCHEMA as CASH_SCHEMA, _insert, import_files
+from .storage import SCHEMA as CASH_SCHEMA, _insert, import_files, replace_db
 
 HH_NAME = re.compile(r"(SCHEDULEDID|SITGOID|CYCLONESID)-G(\d+)T(\d+) TN-(.+?) GAMETYPE-")
 TS_NAME = re.compile(r"^TS\d{8} T(\d+) E(\d+) (.+?) \$([\d.,]+) \+ \$([\d.,]+)\.ots$")
@@ -196,9 +196,7 @@ def build(data_dir: Path) -> dict:
     counts["tournaments"] = cur.execute("SELECT COUNT(*) FROM tournaments").fetchone()[0]
     con.commit()
     con.close()
-    if p["db"].exists():
-        p["db"].unlink()
-    tmp.rename(p["db"])
+    replace_db(tmp, p["db"])
     export(data_dir)
     return counts
 
