@@ -144,6 +144,48 @@ def chart(hero_pos: str, opener: str, stack: float = 12.5, ante: float = 0.125, 
                       for hc in eqm.hand_classes()})
 
 
+# ------------------------------------------------------------------ calls (estimate)
+# Share of raw equity a hand actually turns into chips when it calls out of position with ~10-15 bb. Short stacks
+# realise more than deep ones (low stack-to-pot ratio: hands get all-in early). Rough, standard-style assumptions.
+REALISATION = {"base": 0.50, "pair": 0.85, "suited": 0.12, "connected": 0.08, "one_gap": 0.04,
+               "ace": 0.15, "king": 0.10, "queen_jack": 0.06, "second_card_9_plus": 0.05, "max": 0.88}
+CALL_MARGIN = 0.10         # a call must beat folding by this many bb: the call value is an estimate, the jam value isn't
+
+
+def realisation(hc: str) -> float:
+    """Smooth estimate built from hand features (pairs, suitedness, connectedness, high cards)."""
+    R_ = REALISATION
+    a, b = eqm.RANKS.index(hc[0]), eqm.RANKS.index(hc[1])
+    if a == b:
+        return R_["pair"]
+    r = R_["base"]
+    r += R_["suited"] if hc.endswith("s") else 0
+    r += R_["connected"] if a - b == 1 else R_["one_gap"] if a - b == 2 else 0
+    r += R_["ace"] if hc[0] == "A" else R_["king"] if hc[0] == "K" else R_["queen_jack"] if hc[0] in "QJ" else 0
+    r += R_["second_card_9_plus"] if b >= eqm.RANKS.index("9") else 0
+    return min(r, R_["max"])
+
+
+def ev_call(hc: str, opener: str, pot: float, to_call: float) -> float:
+    """Estimated chip-EV of calling minus folding: realised equity vs the opener's whole range, at the price paid."""
+    return realisation(hc) * eq_vs_top(hc, OPEN_PCT.get(opener, 20)) * (pot + to_call) - to_call
+
+
+def action_chart(hero_pos: str, opener: str, **kw) -> pd.DataFrame:
+    """Jam, call or fold for every hand: jam EV from the unexploitable chart, call EV from the estimate above."""
+    jam, settled = consistent_chart(hero_pos, opener, **kw)
+    ante, players = kw.get("ante", 0.125), kw.get("players", 8)
+    posted = {"SB": 0.5, "BB": 1.0}.get(hero_pos, 0.0)
+    pot, to_call = 1.5 + players * ante + 2.0, 2.0 - posted
+    df = pd.DataFrame({"jam": jam, "call": {hc: ev_call(hc, opener, pot, to_call) for hc in jam.index}})
+    df["fold"] = 0.0
+    call_counts = df.call - CALL_MARGIN                       # discounted for uncertainty when choosing
+    best = np.select([(df.jam >= call_counts) & (df.jam > 0), call_counts > 0], ["jam", "call"], "fold")
+    df["best"] = best
+    df["best_ev"] = np.select([best == "jam", best == "call"], [df.jam, df.call], 0.0)
+    return df
+
+
 def consistent_chart(hero_pos: str, opener: str, start: float = 25, **kw) -> tuple[pd.Series, float]:
     """A chart the opener can't exploit: they're assumed to know the range it jams.
     Iterate (guess your range -> opener's best calls -> your best jams) until the range stops moving."""
