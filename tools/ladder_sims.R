@@ -34,7 +34,7 @@ CASH <- list(
   down        = 40,                      # drop back under 40 buy-ins of the current stake
   wr_drop     = 1.5,                     # bb/100 lost per step up (tougher players, similar rake)
   modest_wr   = 5,
-  checkpoints = c(1000, 5000, 10000, 50000, 100000), rec_every = 10)   # rec_every in 100-hand blocks
+  checkpoints = c(1000, 5000, 10000, 50000, 100000), rec_every = 5)    # rec_every in 100-hand blocks
 
 # ---- palette (reference light palette: ordinal blue ramp for stakes, neutral grey for busted) -----------------
 INK <- "#0b0b0b"; INK2 <- "#52514e"; MUTED <- "#898781"; GRID <- "#e1e0d9"; SURFACE <- "#fcfcfb"
@@ -45,6 +45,29 @@ RAMP <- list(`4` = c("#86b6ef", "#3987e5", "#1c5cab", "#0d366b"),
 # ---- inputs -----------------------------------------------------------------------------------------------------
 mtt  <- read.csv(file.path(ROOT, "data", "sims", "mtt_5_60.csv"))
 cash <- read.csv(file.path(ROOT, "data", "sims", "cash_params.csv"))
+# your real running totals, drawn before the projections
+mtt_hist  <- data.frame(units = seq_len(nrow(mtt)), total = cumsum((mtt$return_bi - mtt$cost_bi) * mtt$buyin))
+cash_hist <- read.csv(file.path(ROOT, "data", "sims", "cash_history.csv"))
+
+# the stakes you really played: rolling share of recent play at each stake
+nearest_level <- function(x, units) vapply(x, function(v) which.min(abs(log(v / units))), integer(1))
+roll_share <- function(lv, k, w) vapply(seq_along(lv), function(i) mean(lv[max(1, i - w + 1):i] == k), numeric(1))
+mtt_lv <- nearest_level(mtt$buyin, MTT$levels$unit)
+mtt_hist_mix <- data.frame(units = seq_along(mtt_lv), check.names = FALSE,
+                           setNames(lapply(seq_len(nrow(MTT$levels)), function(k) roll_share(mtt_lv, k, 25)), MTT$levels$name))
+attr(mtt_hist_mix, "window") <- "25 tournaments"
+cash_hist_mix <- data.frame(units = cash_hist$units, `1¢/2¢` = cash_hist$share_1c2c, `2¢/5¢` = cash_hist$share_2c5c,
+                            check.names = FALSE)
+attr(cash_hist_mix, "window") <- "500 hands"
+HIST_ONLY_COLS <- c(`1¢/2¢` = "#b7d3f6")      # stakes you played below the ladder's first rung
+
+# a scenario's own history: "without your 3 biggest scores" leaves those tournaments out of your real line as well
+mtt_hist_for <- function(drop = integer(0)) {
+  keep <- setdiff(seq_len(nrow(mtt)), drop)
+  net <- (mtt$return_bi[keep] - mtt$cost_bi[keep]) * mtt$buyin[keep]
+  list(units = seq_along(keep), total = cumsum(net), buyin = mtt$buyin[keep], net = net,
+       mix = setNames(lapply(seq_len(nrow(MTT$levels)), function(k) roll_share(mtt_lv[keep], k, 25)), MTT$levels$name))
+}
 OUT  <- file.path(ROOT, "data", "reports", "sims"); dir.create(OUT, recursive = TRUE, showWarnings = FALSE)
 
 # ---- engine -----------------------------------------------------------------------------------------------------
@@ -87,7 +110,7 @@ mtt_scen <- list(
   list(name = sprintf("Your full history (%+.0f%% ROI)", 100 * flat_roi(mtt$cost_bi, mtt$return_bi)),
        cost = mtt$cost_bi, ret = mtt$return_bi),
   list(name = sprintf("Without your 3 biggest scores (%+.0f%%)", 100 * flat_roi(mtt$cost_bi[-top3], mtt$return_bi[-top3])),
-       cost = mtt$cost_bi[-top3], ret = mtt$return_bi[-top3]),
+       cost = mtt$cost_bi[-top3], ret = mtt$return_bi[-top3], hist_drop = top3),   # history drops them too
   list(name = sprintf("Modest winner (%+.0f%%)", 100 * MTT$modest_roi),
        cost = mtt$cost_bi, ret = mtt$return_bi * k_modest))
 
@@ -106,7 +129,8 @@ cash_scen <- list(
 
 # ---- run ----------------------------------------------------------------------------------------------------------
 t0 <- Sys.time()
-mtt_runs  <- lapply(mtt_scen,  function(s) { r <- sim_mtt(s$cost, s$ret); r$scenario <- s$name; r$units <- r$step; r })
+mtt_runs  <- lapply(mtt_scen,  function(s) { r <- sim_mtt(s$cost, s$ret); r$scenario <- s$name; r$units <- r$step
+                                              r$hist_drop <- if (is.null(s$hist_drop)) integer(0) else s$hist_drop; r })
 cash_runs <- lapply(cash_scen, function(s) { r <- sim_cash(s$wr);        r$scenario <- s$name; r$units <- r$step * 100; r })
 cat(sprintf("simulated %d runs x %d scenarios for each game in %.0fs\n", N_SIMS, 3, as.numeric(Sys.time() - t0, units = "secs")))
 
@@ -152,57 +176,137 @@ base_theme <- theme_minimal(base_size = 11, base_family = "sans") + theme(
   panel.grid.major = element_line(colour = GRID, linewidth = .3), axis.text = element_text(colour = MUTED),
   axis.title = element_text(colour = INK2), strip.text = element_text(colour = INK, face = "bold", hjust = 0),
   plot.title = element_text(colour = INK, face = "bold"), plot.subtitle = element_text(colour = INK2),
-  legend.text = element_text(colour = INK2), legend.title = element_text(colour = INK2), legend.position = "top")
+  legend.text = element_text(colour = INK2), legend.title = element_text(colour = INK2), legend.position = "top",
+  panel.spacing.x = unit(1.6, "lines"))
 
 in_order <- function(df, runs) mutate(df, scenario = factor(scenario, levels = sapply(runs, `[[`, "scenario")))
-money_breaks <- c(0, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000, 1e6)
+money_breaks <- c(-10000, -2500, -1000, -250, -100, 0, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000, 1e6)
 
-fan_chart <- function(runs, cfg, xlab, title, file) {
-  bd <- bands(runs) |> filter(units >= min(cfg$checkpoints)) |> in_order(runs)
-  pa <- paths(runs) |> filter(units >= min(cfg$checkpoints)) |> in_order(runs)
+# Your real running total first, then the projections continuing from where it ends. The projections show what each
+# scenario ADDS from today, playing a fresh ladder from the starting bankroll; a busted run ends at "today - start".
+# x axis in two zones: your history to scale over the first quarter (0 to 1), then the projections over the rest
+# (1 to 4) on a square-root scale, so 1k, 5k and 10k more entries all get room. The dashed line is today.
+two_zone <- function(now, cfg) {
+  cmax <- max(cfg$checkpoints)
+  proj_x <- function(s) 1 + 3 * sqrt(s / cmax)
+  half <- signif(now / 2, 1)
+  at  <- c(half / now, 1, proj_x(cfg$checkpoints))
+  lab <- c(formatC(half, format = "d", big.mark = ","), paste0("today\n", formatC(now, format = "d", big.mark = ",")),
+           paste0("+", k_lab(cfg$checkpoints)))
+  keep <- rep(FALSE, length(at)); last <- -Inf          # keep "today" and the last checkpoint; thin the rest
+  for (i in seq_along(at)) if (at[i] - last > .35 || i == 2) { keep[i] <- TRUE; last <- at[i] }
+  keep[length(at)] <- TRUE
+  if (sum(keep) > 2 && at[length(at)] - max(at[keep][-sum(keep)]) < .35) keep[max(which(keep[-length(at)]))] <- FALSE
+  list(proj_x = proj_x, breaks = at[keep], labels = lab[keep])
+}
+
+# hist_for(run) gives that scenario's real history (data frame: units, total)
+fan_chart <- function(runs, cfg, hist_for, xlab, title, file) {
+  parts <- lapply(runs, function(r) {
+    h <- hist_for(r); now <- max(h$units); off <- tail(h$total, 1) - cfg$start; z <- two_zone(now, cfg)
+    list(h  = data.frame(scenario = r$scenario, units = h$units / now, total = h$total),
+         bd = bands(list(r)) |> mutate(units = z$proj_x(units), across(q05:q95, ~ .x + off)),
+         pa = paths(list(r)) |> mutate(units = z$proj_x(units), bankroll = bankroll + off))
+  })
+  hist <- bind_rows(lapply(parts, `[[`, "h")) |> in_order(runs)
+  bd <- bind_rows(lapply(parts, `[[`, "bd")) |> in_order(runs)
+  pa <- bind_rows(lapply(parts, `[[`, "pa")) |> in_order(runs)
+  z <- two_zone(max(hist_for(runs[[1]])$units), cfg)
+  at <- z$breaks; lab <- z$labels; keep <- rep(TRUE, length(at))
+  now <- 1
   g <- ggplot(bd, aes(units)) +
     geom_ribbon(aes(ymin = q05, ymax = q95, fill = "90% of runs")) +
     geom_ribbon(aes(ymin = q25, ymax = q75, fill = "middle 50%")) +
     geom_line(data = pa, aes(y = bankroll, group = run), colour = MUTED, linewidth = .25, alpha = .45) +
     geom_line(aes(y = q50, colour = "middle run"), linewidth = .9) +
-    geom_hline(yintercept = cfg$start, colour = INK2, linetype = "dotted", linewidth = .4) +
+    geom_hline(yintercept = 0, colour = GRID, linewidth = .5) +
+    geom_vline(xintercept = now, colour = INK2, linetype = "dashed", linewidth = .4) +
+    geom_line(data = hist, aes(units, total, colour = "your real results"), linewidth = .8) +
     facet_wrap(~scenario, nrow = 1) +
-    scale_x_log10(breaks = cfg$checkpoints, labels = k_lab) +
+    scale_x_continuous(breaks = at[keep], labels = lab[keep], expand = expansion(mult = c(.01, .02))) +
     scale_y_continuous(trans = pseudo_log_trans(sigma = cfg$start / 10), breaks = money_breaks,
                        labels = dollar_format(accuracy = 1)) +
     scale_fill_manual(NULL, values = c(`90% of runs` = BLUE_BAND90, `middle 50%` = BLUE_BAND50)) +
-    scale_colour_manual(NULL, values = c(`middle run` = BLUE_LINE)) +
-    labs(x = xlab, y = "bankroll (compressed scale)", title = title,
-         subtitle = sprintf("%s simulated runs per panel · grey lines: 12 individual runs · dotted: starting bankroll %s",
-                            format(N_SIMS, big.mark = ","), dollar(cfg$start))) +
+    scale_colour_manual(NULL, values = c(`your real results` = INK, `middle run` = BLUE_LINE),
+                        breaks = c("your real results", "middle run")) +
+    labs(x = xlab, y = "running total, $ (compressed scale)", title = title,
+         subtitle = sprintf(paste0("Black: your real results. Right of the dashed line: %s simulated runs per panel, each a fresh %s ladder ",
+                                   "from %s\n(a busted run ends %s below today) · grey lines: 12 individual runs"),
+                            format(N_SIMS, big.mark = ","), dollar(cfg$start), cfg$levels$name[1], dollar(cfg$start))) +
     base_theme
-  ggsave(file.path(OUT, file), g, width = 12, height = 4.6, dpi = 150, bg = SURFACE)
+  ggsave(file.path(OUT, file), g, width = 12, height = 4.8, dpi = 150, bg = SURFACE)
 }
-mix_chart <- function(runs, cfg, xlab, title, file) {
-  names <- cfg$levels$name
-  m <- mix(runs, names) |> filter(units >= min(cfg$checkpoints)) |> mutate(stake = factor(stake, levels = c("Busted", names))) |> in_order(runs)
-  cols <- c(Busted = BUSTED, setNames(RAMP[[as.character(length(names))]], names))
+# Which stake: your real mix first (rolling share of recent play), then the share of simulated runs at each stake.
+mix_chart <- function(runs, cfg, hist_mix, xlab, title, file) {
+  names <- cfg$levels$name; now <- max(hist_mix$units); z <- two_zone(now, cfg)
+  low_to_high <- unique(c(setdiff(names(hist_mix)[-1], names), names))      # history-only stakes (1¢/2¢) sit lowest
+  stack <- c("Busted", rev(low_to_high))                                   # first level is drawn on top
+  m <- mix(runs, names) |> mutate(units = z$proj_x(units), stake = factor(as.character(stake), levels = stack)) |> in_order(runs)
+  h <- hist_mix |> pivot_longer(-units, names_to = "stake", values_to = "share") |>
+    mutate(units = units / now, stake = factor(stake, levels = stack))
+  cols <- c(Busted = BUSTED, HIST_ONLY_COLS, setNames(RAMP[[as.character(length(names))]], names))[stack]
   g <- ggplot(m, aes(units, share, fill = stake)) +
-    geom_area(colour = SURFACE, linewidth = .5) +
+    geom_area(colour = SURFACE, linewidth = .3) +
+    geom_area(data = h, colour = NA) +
+    geom_vline(xintercept = 1, colour = INK2, linetype = "dashed", linewidth = .4) +
     facet_wrap(~scenario, nrow = 1) +
-    scale_x_log10(breaks = cfg$checkpoints, labels = k_lab) +
+    scale_x_continuous(breaks = z$breaks, labels = z$labels, expand = expansion(mult = c(.01, .02))) +
     scale_y_continuous(labels = percent, expand = c(0, 0)) +
-    scale_fill_manual("stake", values = cols, breaks = c(names, "Busted")) +
-    labs(x = xlab, y = "share of runs", title = title,
-         subtitle = sprintf("Move up at %d buy-ins of the next stake, drop back under %d of the current one", cfg$up, cfg$down)) +
+    scale_fill_manual("stake", values = cols, breaks = c(low_to_high, "Busted")) +
+    labs(x = xlab, y = "share", title = title,
+         subtitle = sprintf(paste0("Left of the dashed line: the stakes you really played (last %s). Right: share of the simulated runs ",
+                                   "at each stake.\nMove up at %d buy-ins of the next stake, drop back under %d of the current one."),
+                            attr(hist_mix, "window"), cfg$up, cfg$down)) +
     base_theme
-  ggsave(file.path(OUT, file), g, width = 12, height = 4.6, dpi = 150, bg = SURFACE)
+  ggsave(file.path(OUT, file), g, width = 12, height = 4.8, dpi = 150, bg = SURFACE)
 }
 
-fan_chart(mtt_runs, MTT, "tournaments played (log scale)", "Tournaments: bankroll after 1k, 5k and 10k entries", "mtt_bankroll.png")
-mix_chart(mtt_runs, MTT, "tournaments played (log scale)", "Tournaments: which stake the runs are playing", "mtt_stakes.png")
-fan_chart(cash_runs, CASH, "hands played (log scale)", "Cash: bankroll from 1k to 100k hands", "cash_bankroll.png")
-mix_chart(cash_runs, CASH, "hands played (log scale)", "Cash: which stake the runs are playing", "cash_stakes.png")
+fan_chart(mtt_runs, MTT, function(r) as.data.frame(mtt_hist_for(r$hist_drop)[c("units", "total")]), "$5–60 tournaments: played so far (to scale)  |  more from today (stretched)",
+          "Tournaments: your results so far, then 1k, 5k and 10k more entries", "mtt_bankroll.png")
+mix_chart(mtt_runs, MTT, mtt_hist_mix, "$5–60 tournaments: played so far (to scale)  |  more from today (stretched)",
+          "Tournaments: the stakes you played, then the stakes the runs climb to", "mtt_stakes.png")
+fan_chart(cash_runs, CASH, function(r) cash_hist, "hands at 2¢/5¢ and below: played so far (to scale)  |  more from today (stretched)",
+          "Cash: your results so far, then 1k to 100k more hands", "cash_bankroll.png")
+mix_chart(cash_runs, CASH, cash_hist_mix, "hands at 2¢/5¢ and below: played so far (to scale)  |  more from today (stretched)",
+          "Cash: the stakes you played, then the stakes the runs climb to", "cash_stakes.png")
 
 mtt_sum  <- summary_tbl(mtt_runs,  MTT,  MTT_PER_HR,        "entries")
 cash_sum <- summary_tbl(cash_runs, CASH, CASH_HANDS_PER_HR, "hands")
 write.csv(mtt_sum,  file.path(OUT, "mtt_summary.csv"),  row.names = FALSE)
 write.csv(cash_sum, file.path(OUT, "cash_summary.csv"), row.names = FALSE)
+
+# ---- interactive chart data (drawn by tools/ladder_report.js inside the report) -----------------------------------------
+N_PATHS <- 12
+game_data <- function(id, title, runs, cfg, hist, hist_mix, extra, unit, unit_pl, per_hr) {
+  names <- cfg$levels$name
+  low_to_high <- unique(c(setdiff(names(hist_mix)[-1], names), names))
+  list(
+    id = id, title = title, unit = unit, units = unit_pl, now = max(hist$units), cmax = max(cfg$checkpoints),
+    checkpoints = cfg$checkpoints, start = cfg$start, sigma = cfg$start / 10, first = names[1],
+    hoursPerUnit = 1 / per_hr, hoursPerWeek = HOURS_PER_WEEK, window = attr(hist_mix, "window"),
+    stakes = low_to_high,
+    colors = as.list(c(Busted = BUSTED, HIST_ONLY_COLS, setNames(RAMP[[as.character(length(names))]], names))[c(low_to_high, "Busted")]),
+    hist = c(list(x = hist$units, total = round(hist$total, 2),
+                  mix = lapply(as.list(hist_mix[-1]), round, 3)), extra),
+    scen = lapply(runs, function(r) {
+      q <- apply(r$B, 1, quantile, probs = c(.05, .25, .5, .75, .95))
+      own <- if (length(r$hist_drop)) mtt_hist_for(r$hist_drop) else NULL      # this scenario's own history, if different
+      c(if (!is.null(own)) list(hist = list(x = own$units, total = round(own$total, 2), buyin = own$buyin,
+                                            net = round(own$net, 2), mix = lapply(own$mix, round, 3))),
+        list(name = r$scenario, x = r$units,
+           q05 = round(q[1, ], 2), q25 = round(q[2, ], 2), q50 = round(q[3, ], 2), q75 = round(q[4, ], 2), q95 = round(q[5, ], 2),
+           paths = lapply(seq_len(N_PATHS), function(i) list(run = i, y = round(r$B[, i], 2), lv = r$LV[, i])),
+           mix = c(setNames(lapply(seq_along(names), function(k) round(rowMeans(r$LV == k), 3)), names),
+                   list(Busted = round(rowMeans(r$LV == 0), 3)))))
+    }))
+}
+chart_data <- list(games = list(
+  game_data("mtt", "Tournaments", mtt_runs, MTT, mtt_hist, mtt_hist_mix,
+            list(buyin = mtt$buyin, net = round((mtt$return_bi - mtt$cost_bi) * mtt$buyin, 2)),
+            "tournament", "tournaments", MTT_PER_HR),
+  game_data("cash", "Cash", cash_runs, CASH, cash_hist, cash_hist_mix, list(), "hand", "hands", CASH_HANDS_PER_HR)))
+chart_json <- gsub("</", "<\\/", jsonlite::toJSON(chart_data, auto_unbox = TRUE, digits = NA, na = "null"), fixed = TRUE)
+chart_js <- paste(readLines(file.path(ROOT, "tools", "ladder_report.js"), encoding = "UTF-8", warn = FALSE), collapse = "\n")
 
 # ---- report -------------------------------------------------------------------------------------------------------------
 html_table <- function(df) {
@@ -217,22 +321,41 @@ html <- c(
   "h1{font-size:24px;margin-bottom:4px}h2{font-size:18px;margin-top:36px}p,li{color:#52514e}img{width:100%;border:1px solid rgba(11,11,11,.1);border-radius:6px;margin:8px 0}",
   "table{border-collapse:collapse;font-size:13px;margin:8px 0 20px;font-variant-numeric:tabular-nums;background:#fcfcfb}",
   "th,td{padding:5px 10px;border-bottom:1px solid #e1e0d9;text-align:right}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}",
-  "th{color:#52514e;font-weight:600}</style></head><body>",
+  "th{color:#52514e;font-weight:600}",
+  ".game{background:#fcfcfb;border:1px solid rgba(11,11,11,.1);border-radius:8px;padding:14px 16px;margin:12px 0}",
+  ".controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}.controls .sep{flex:1}",
+  ".controls button{font:inherit;font-size:13px;border:1px solid #c3c2b7;background:#fcfcfb;color:#0b0b0b;border-radius:6px;padding:4px 10px;cursor:pointer}",
+  ".controls button:hover{background:#f0efec}.controls button[aria-pressed=true]{background:#0b0b0b;color:#fff;border-color:#0b0b0b}",
+  ".chart-title{font-weight:600;font-size:14px;margin:10px 0 2px}.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:#52514e;margin:2px 0 4px}",
+  ".legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}.legend i.ln{height:3px;vertical-align:3px}",
+  ".chart svg{display:block;width:100%;cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none}.chart svg.dragging{cursor:grabbing}",
+  ".hint{font-size:12px;color:#898781;margin-top:4px}",
+  ".tip{position:fixed;z-index:10;pointer-events:none;background:#fcfcfb;border:1px solid rgba(11,11,11,.12);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.12);",
+  "padding:8px 10px;font-size:12px;line-height:1.5;color:#0b0b0b;max-width:340px;font-variant-numeric:tabular-nums;display:none}",
+  ".tip b{font-weight:600}.tip .mut{color:#52514e}.tip .row{display:flex;justify-content:space-between;gap:12px}.tip i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}",
+  "details{margin:6px 0 18px}summary{cursor:pointer;color:#52514e;font-size:13px}</style></head><body>",
   "<h1>Stakes-ladder simulations</h1>",
   sprintf("<p>%s simulated futures per scenario, moving up and down the stakes as the bankroll allows. Weeks assume %d–%d hours a week on that game alone (%s cash hands an hour, %.1f tournaments an hour). Generated %s.</p>",
           format(N_SIMS, big.mark = ","), HOURS_PER_WEEK[1], HOURS_PER_WEEK[2], CASH_HANDS_PER_HR, MTT_PER_HR, format(Sys.time(), "%Y-%m-%d %H:%M")),
   "<h2>Tournaments: $5–60, climbing from $5.50</h2>",
   sprintf("<p>Each entry is one of your %d real $5–60 results (cashier, bounties included), picked at random and scaled to the stake being played. Start %s; move up at %d buy-ins of the next stake (%s), drop back under %d of the current one.</p>",
           nrow(mtt), dollar(MTT$start), MTT$up, paste(MTT$levels$name, collapse = " → "), MTT$down),
-  "<img src='mtt_bankroll.png'><img src='mtt_stakes.png'>", html_table(mtt_sum),
+  "<div class='game' id='game-mtt'></div>", html_table(mtt_sum),
+  "<details><summary>Static images (for sharing)</summary><img src='mtt_bankroll.png'><img src='mtt_stakes.png'></details>",
   "<h2>Cash: online, climbing from 2¢/5¢</h2>",
   sprintf("<p>100-hand blocks with your spread (%.0f bb/100, from %s hands at 2¢/5¢ and below). The win rate drops %.1f bb/100 at each step up. Start %s; move up at %d buy-ins of the next stake (%s), drop back under %d.</p>",
           cash$sd_bb100, format(cash$hands, big.mark = ","), CASH$wr_drop, dollar(CASH$start), CASH$up, paste(CASH$levels$name, collapse = " → "), CASH$down),
-  "<img src='cash_bankroll.png'><img src='cash_stakes.png'>", html_table(cash_sum),
+  "<div class='game' id='game-cash'></div>", html_table(cash_sum),
+  "<details><summary>Static images (for sharing)</summary><img src='cash_bankroll.png'><img src='cash_stakes.png'></details>",
   "<h2>How to read this</h2><ul>",
+  "<li><b>The charts are interactive.</b> Hover for the values at any point, including the single run under your cursor ($ per tournament or per hand since today, and the stake it's playing). Scroll on a chart to zoom, drag to pan, double-click to reset; the buttons jump to your history, the next checkpoint or everything.</li>",
+  "<li>Left of the dashed line is your real history: running total, and the stakes you actually played. Right of it, each simulated run starts a fresh ladder from today.</li>",
   "<li><b>Middle</b> is the typical run; <b>bad run / good run</b> are the 1-in-20 ends. The spread between them is variance, not skill.</li>",
   "<li><b>Busted</b> means the bankroll fell below one buy-in at the lowest stake with no top-up. Topping up from income makes the real risk lower.</li>",
   "<li>The scenarios are \"what if\" versions of you. Your past doesn't settle which one is true: that's the point of watching the checkpoints.</li>",
-  "</ul></body></html>")
+  "</ul>",
+  paste0("<script>window.LADDER_DATA = ", chart_json, ";</script>"),
+  paste0("<script>", chart_js, "</script>"),
+  "</body></html>")
 writeLines(html, file.path(OUT, "ladder_report.html"), useBytes = FALSE)
 cat("written:", file.path(OUT, "ladder_report.html"), "\n")

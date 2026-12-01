@@ -80,8 +80,10 @@ biggest leak with example hands, where the money went, and what to work on (`too
 `python tools/live_log.py --help` for list, fix and void).
 `Ladder simulations.bat` runs 1,000 simulated futures climbing the stakes ladder ($5.50 → $55 tournaments, built from
 your real $5–60 results; 2¢/5¢ → 25¢/50¢ cash, built from your own spread) and opens a report with bankroll and
-stake-mix charts at 1k/5k/10k entries and 1k–100k hands (`tools/ladder_sims.py` exports the inputs, `tools/ladder_sims.R`
-simulates and draws them with ggplot2; needs R with ggplot2, dplyr, tidyr and scales).
+stake-mix charts at 1k/5k/10k entries and 1k–100k hands, each continuing from your real history. The report's charts are
+interactive (hover tooltips per run, wheel zoom, drag to pan; `tools/ladder_report.js`, no libraries, works offline).
+`tools/ladder_sims.py` exports the inputs, `tools/ladder_sims.R` simulates and also saves static ggplot2 images; needs R
+with ggplot2, dplyr, tidyr, scales and jsonlite.
 
 ## Project layout
 

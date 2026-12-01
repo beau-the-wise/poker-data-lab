@@ -4,8 +4,9 @@
     python tools\\ladder_sims.py --no-open
 
 Python writes the inputs from your own data (data\\sims\\):
-  mtt_5_60.csv     every $5-60 tournament you've played (cashier): cost and return measured in buy-ins
+  mtt_5_60.csv     every $5-60 tournament you've played (cashier), in order: cost and return measured in buy-ins
   cash_params.csv  your online cash spread and win-rate estimate at 2c/5c and below (hand histories)
+  cash_history.csv your real running total over those cash hands, drawn before the projections
 R (tools\\ladder_sims.R, ggplot2) runs the simulations and writes data\\reports\\sims\\ladder_report.html.
 Settings (ladders, move-up/down rules, scenarios) are at the top of the R script.
 """
@@ -49,7 +50,13 @@ def export_inputs() -> None:
     ids = {"hand_id": str}
     e = ROOT / "data" / "exports"
     h = pd.read_csv(e / "hands.csv", dtype=ids).merge(pd.read_csv(e / "hand_results.csv", dtype=ids), on="hand_id")
-    micro = h[h.stakes.map(lambda s: float(s.split("/")[1]) <= 0.05)]
+    micro = h[h.stakes.map(lambda s: float(s.split("/")[1]) <= 0.05)].sort_values(["played_at_utc", "hand_id"])
+    small = (micro.stakes == "0.01/0.02").astype(float)
+    run = pd.DataFrame({"units": np.arange(1, len(micro) + 1), "total": micro.hero_net.cumsum().round(2).values,
+                        # share of the last 500 hands played at each stake, for the "which stake" chart
+                        "share_1c2c": small.rolling(500, min_periods=1).mean().round(3).values})
+    run["share_2c5c"] = 1 - run.share_1c2c
+    run[(run.units % 50 == 0) | (run.units == len(run))].to_csv(SIMS / "cash_history.csv", index=False)
     sd = micro.hero_net_bb.std() * 10
     wr = micro.hero_net_bb.mean() * 100
     pd.DataFrame([{"hands": len(micro), "wr_bb100": wr, "sd_bb100": sd,
