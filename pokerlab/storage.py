@@ -30,6 +30,7 @@ from typing import Iterable, List
 
 from .features import build_rows
 from .parser_wpn import Issue, parse_file
+from . import stackchain, tabling
 
 SCHEMA = """
 CREATE TABLE source_files (
@@ -43,7 +44,7 @@ CREATE TABLE source_files (
 );
 CREATE TABLE hands (
     hand_id TEXT PRIMARY KEY, file_id INTEGER, start_line INTEGER, played_at_utc TEXT,
-    game TEXT, game_raw TEXT, stakes TEXT, sb REAL, bb REAL, ante REAL,
+    table_name TEXT, game TEXT, game_raw TEXT, stakes TEXT, sb REAL, bb REAL, ante REAL,
     max_seats INTEGER, n_dealt INTEGER, is_bomb_pot INTEGER, is_run_it_twice INTEGER,
     hero_seat INTEGER, hero_position TEXT, hero_start_stack_bb REAL,
     hero_cards TEXT, hero_hand_class TEXT,
@@ -51,7 +52,16 @@ CREATE TABLE hands (
     hero_vpip INTEGER, hero_pfr INTEGER, hero_3bet_opp INTEGER, hero_3bet INTEGER,
     hero_saw_flop INTEGER, hero_saw_turn INTEGER, hero_saw_river INTEGER,
     hero_was_pf_aggressor INTEGER,
-    n_warnings INTEGER, analysis_ok INTEGER
+    n_warnings INTEGER, analysis_ok INTEGER,
+    table_key TEXT, tables_open INTEGER      -- multi-tabling: see pokerlab/tabling.py
+);
+CREATE TABLE stack_chain (
+    hand_id TEXT PRIMARY KEY, prev_hand_id TEXT, table_key TEXT,
+    expected REAL, actual REAL, diff REAL, status TEXT          -- see pokerlab/stackchain.py
+);
+CREATE TABLE table_stints (
+    stint_id INTEGER PRIMARY KEY, table_key TEXT, start_utc TEXT, end_utc TEXT,
+    n_hands INTEGER, seconds INTEGER
 );
 CREATE TABLE hand_players (
     hand_id TEXT, seat INTEGER, player TEXT, position TEXT,
@@ -170,6 +180,18 @@ def _insert(cur: sqlite3.Cursor, table: str, rows: List[dict]) -> None:
     cur.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
 
 
+def _add_tabling(cur: sqlite3.Cursor, blitz_entry: dict) -> None:
+    """Fill hands.table_key / hands.tables_open and the table_stints table (see tabling.py)."""
+    rows = cur.execute("SELECT hand_id, played_at_utc, table_name FROM hands").fetchall()
+    if not rows:
+        return
+    keyed = [(hid, at, tabling.table_key(name or "", blitz_entry.get(hid))) for hid, at, name in rows]
+    stints, open_at = tabling.build_stints(keyed)
+    cur.executemany("UPDATE hands SET table_key = ?, tables_open = ? WHERE hand_id = ?",
+                    [(key, open_at[hid], hid) for hid, _at, key in keyed])
+    _insert(cur, "table_stints", stints)
+
+
 def build_database(data_dir: Path) -> dict:
     """(Re)build data/lab.sqlite from every file in the vault. Returns counts."""
     p = data_paths(data_dir)
@@ -184,10 +206,15 @@ def build_database(data_dir: Path) -> dict:
     cur.executescript(SCHEMA)
 
     seen_ids = set()
+    blitz_entry = {}                                 # hand_id -> Blitz entry number from a RUSHID file name
     counts = {"files": 0, "hands": 0, "skipped": 0, "duplicates": 0, "issues": 0}
     for file_id, m in enumerate(manifest, start=1):
         path = p["raw"] / m["stored_name"]
         hands, issues = parse_file(str(path), m["original_name"])
+        entry = tabling.blitz_entry_from_filename(m["original_name"])
+        if entry:                                    # remember it even when the hand itself is a duplicate
+            for hand in hands:
+                blitz_entry.setdefault(hand.hand_id, entry)
         issues_by_hand = {}
         for iss in issues:
             if iss.hand_id:
@@ -223,9 +250,32 @@ def build_database(data_dir: Path) -> dict:
         counts["files"] += 1
         counts["hands"] += len(h_rows)
         counts["issues"] += len(issues)
+    _add_tabling(cur, blitz_entry)
+    _insert(cur, "stack_chain", stackchain.check(cur))       # needs table_key from _add_tabling
     con.commit()
     con.close()
-    if p["db"].exists():
-        p["db"].unlink()
-    tmp.rename(p["db"])
+    replace_db(tmp, p["db"])
     return counts
+
+
+def replace_db(tmp: Path, db: Path) -> None:
+    """Swap a freshly built database in for the old one.
+
+    Normally a plain atomic rename. On Windows that fails while anything else has the old file open (a Jupyter
+    kernel, a DB browser), so the fallback copies the new contents into the existing file with SQLite's backup API,
+    which works while other connections are open, as long as none of them is mid-write.
+    """
+    try:
+        os.replace(tmp, db)
+        return
+    except PermissionError:
+        pass
+    src, dst = sqlite3.connect(tmp), sqlite3.connect(db, timeout=30)
+    try:
+        src.backup(dst)
+    except sqlite3.OperationalError as e:
+        raise RuntimeError(f"{db.name} is busy in another program ({e}). Close Jupyter or any database viewer "
+                           f"and run this again. The new build is kept at {tmp}.") from e
+    finally:
+        src.close(); dst.close()
+    tmp.unlink()

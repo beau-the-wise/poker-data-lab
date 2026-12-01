@@ -91,6 +91,8 @@ def export_tables(con: sqlite3.Connection, exports: Path) -> List[str]:
         "actions": "SELECT * FROM actions ORDER BY hand_id, seq",
         "hand_results": "SELECT * FROM hand_results ORDER BY hand_id",
         "parse_issues": "SELECT * FROM parse_issues ORDER BY issue_id",
+        "table_stints": "SELECT * FROM table_stints ORDER BY stint_id",
+        "stack_chain": "SELECT * FROM stack_chain ORDER BY hand_id",
         # The ML-ready table: pre-decision information + the decision itself. No results.
         "hero_decisions": f"""
             SELECT a.hand_id, h.played_at_utc, h.stakes, h.bb, h.max_seats, h.n_dealt,

@@ -137,6 +137,7 @@ hand is re-parsed the same way.
 | `actions` | betting action (anyone's) | street, position, action, amount, pot before, to call, stack/effective stack (bb), raises before, `facing` |
 | `hand_results` | hand | hero invested / collected / net ($ and bb), showdown, rake, money-check result |
 | `parse_issues` | problem found | severity, code, redacted line |
+| `table_stints` | run of hero's hands at one table | table key, start/end, hands. `hands` also has `table_name`, `table_key`, `tables_open`. See `MULTI_TABLING.md` |
 | `source_files` | imported file | original name, SHA-256 |
 
 Notes:

@@ -134,11 +134,12 @@ SUMMARY_SEAT = re.compile(r"^Seat (?P<seat>\d+): (?P<rest>.+)$")
 
 # Text that follows a player's name on an action line.
 PLAYER_LINES: List[Tuple[str, "re.Pattern[str]"]] = [
-    ("post_sb", re.compile(r"^posts the small blind " + M + r"$")),
-    ("post_bb", re.compile(r"^posts the big blind " + M + r"$")),
-    ("post_ante", re.compile(r"^posts ante " + M + r"$")),
-    ("post_dead", re.compile(r"^posts dead " + M + r"$")),
-    ("post", re.compile(r"^posts " + M + r"$")),
+    # "and is all-in" on a post only happens in tournaments (a stack smaller than the blind/ante)
+    ("post_sb", re.compile(r"^posts the small blind " + M + r"(?P<ai> and is all-in)?$")),
+    ("post_bb", re.compile(r"^posts the big blind " + M + r"(?P<ai> and is all-in)?$")),
+    ("post_ante", re.compile(r"^posts ante " + M + r"(?P<ai> and is all-in)?$")),
+    ("post_dead", re.compile(r"^posts dead " + M + r"(?P<ai> and is all-in)?$")),
+    ("post", re.compile(r"^posts " + M + r"(?P<ai> and is all-in)?$")),
     ("fold", re.compile(r"^folds$")),
     ("check", re.compile(r"^checks$")),
     ("call", re.compile(r"^calls " + M + r"(?P<ai> and is all-in)?$")),
