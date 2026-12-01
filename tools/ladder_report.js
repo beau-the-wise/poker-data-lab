@@ -7,8 +7,15 @@
   "use strict";
   const DATA = window.LADDER_DATA;
   if (!DATA) return;
+  // blue = winning, red = losing (colorblind-safe pair); uncertainty is neutral grey, stakes are violet (set in R)
   const C = { ink: "#0b0b0b", ink2: "#52514e", muted: "#898781", grid: "#e1e0d9", axis: "#c3c2b7", surface: "#fcfcfb",
-              band90: "#cde2fb", band50: "#86b6ef", line: "#1c5cab", path: "#898781" };
+              band90: "#ebeae5", band50: "#d3d2ca", line: "#6f6e69", path: "#a9a8a1",       // middle run: dashed
+              win: "#2a78d6", loss: "#e34948", winText: "#1c5cab", lossText: "#c62f2f" };
+  // The running-total data is drawn twice, clipped to each side of $0: everything above is blue, below is red.
+  // Line style says what it is (thick solid = your real results, dashed = middle run, thin = one run).
+  const SIDE = {
+    win:  { b90: "#dde9f8", b50: "#a9c8ee", path: "#7ea8df", mid: "#2a78d6", hist: "#174f94", hot: "#0d366b" },
+    loss: { b90: "#fadfde", b50: "#f1adac", path: "#e98f8e", mid: "#e34948", hist: "#a82a29", hot: "#6e1a1a" } };
   const MONEY = [-1e6, -250000, -100000, -25000, -10000, -2500, -1000, -250, -100, 0, 100, 250, 1000, 2500, 10000,
                  25000, 100000, 250000, 1e6];
   const NS = "http://www.w3.org/2000/svg";
@@ -19,6 +26,9 @@
     return (v < 0 ? "−$" : "$") + a.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   };
   const signed = v => (v >= 0 ? "+" : "") + money(v);
+  // a win/loss value: ▲ blue above zero, ▼ red below (the arrow carries the meaning without color)
+  const wl = (v, text) => v > 0 ? `<span style="color:${C.winText};font-weight:600">▲ ${text}</span>`
+                        : v < 0 ? `<span style="color:${C.lossText};font-weight:600">▼ ${text}</span>` : text;
   const tickMoney = v => (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: Number.isInteger(v) ? 0 : 2 });
   const perUnit = v => (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(Math.abs(v) < 0.1 ? 4 : 2);
   const num = v => Math.round(v).toLocaleString("en-US");
@@ -92,10 +102,13 @@
 
     const bank = makeChart("Running total: your real results, then 1,000 simulated futures from today", 340, drawBank, tipBank);
     const legB = bank.legend;
-    legB.innerHTML = `<span><i class="ln" style="background:${C.ink}"></i>your real results</span>` +
-      `<span><i class="ln" style="background:${C.line}"></i>middle run</span>` +
-      `<span><i style="background:${C.band50}"></i>middle 50% of runs</span><span><i style="background:${C.band90}"></i>90% of runs</span>` +
-      `<span><i class="ln" style="background:${C.path}"></i>individual runs (hover one)</span>`;
+    const two = (k, css) => `<i class="ln" style="${css(SIDE.win[k])};margin-right:2px"></i><i class="ln" style="${css(SIDE.loss[k])}"></i>`;
+    const solid = c => `background:${c};height:4px`, dash = c => `background:repeating-linear-gradient(90deg,${c} 0 5px,transparent 5px 8px)`;
+    legB.innerHTML = `<span><b style="color:${C.winText}">▲ blue = above $0</b> · <b style="color:${C.lossText}">▼ red = below $0</b></span>` +
+      `<span>${two("hist", solid)}your real results</span><span>${two("mid", dash)}middle run</span>` +
+      `<span><i style="background:${SIDE.win.b50};margin-right:2px"></i><i style="background:${SIDE.loss.b50}"></i>middle 50% of runs</span>` +
+      `<span><i style="background:${SIDE.win.b90};margin-right:2px"></i><i style="background:${SIDE.loss.b90}"></i>90% of runs</span>` +
+      `<span>${two("path", c => `background:${c}`)}individual runs (hover one)</span>`;
     const mix = makeChart(`Which stake: what you really played (last ${g.window}), then where the runs are`, 210, drawMix, tipMix);
     mix.legend.innerHTML = g.stakes.concat(["Busted"]).map(s => `<span><i style="background:${g.colors[s]}"></i>${s}</span>`).join("");
     html("div", "hint", root, "Hover for details · scroll on a chart to zoom · drag to pan · double-click to reset");
@@ -204,27 +217,50 @@
         for (let v = Math.ceil(a / step) * step; v <= b; v += step) ticks.push(+v.toFixed(2));
       }
       const yt = []; ticks.sort((a, b) => a - b).forEach(v => { const y = Y(v); if (yt.every(q => Math.abs(q - y) > 16)) { yt.push(y);
-        el("line", { x1: f.m.l, x2: f.W - f.m.r, y1: y, y2: y, stroke: v === 0 ? C.axis : C.grid, "stroke-width": 1 }, f.svg);
+        el("line", { x1: f.m.l, x2: f.W - f.m.r, y1: y, y2: y, stroke: C.grid, "stroke-width": 1 }, f.svg);
         const t = el("text", { x: f.m.l - 8, y: y + 4, "text-anchor": "end", fill: C.muted, "font-size": 11 }, f.svg); t.textContent = tickMoney(v); } });
       xAxis(ch, f);
       f.svg.appendChild(f.plot);
+      // every data mark is drawn twice, clipped to each side of $0: blue above (winning), red below (losing)
+      const y0 = Math.min(Math.max(Y(0), f.m.t), f.m.t + f.ih);
+      const defs = f.svg.querySelector("defs");
+      const sideClip = (id, y, h) => { el("rect", { x: f.m.l, y, width: f.iw, height: Math.max(0, h) }, el("clipPath", { id }, defs)); return `url(#${id})`; };
+      const layers = { win: el("g", { "clip-path": sideClip(`above-${g.id}`, f.m.t, y0 - f.m.t) }, f.plot),
+                       loss: el("g", { "clip-path": sideClip(`below-${g.id}`, y0, f.m.t + f.ih - y0) }, f.plot) };
       const P = (p, y) => [ch.X(p), Y(y)];
       const idx = projP.map((p, i) => i).filter(i => visible(projP[i]) || (i > 0 && visible(projP[i - 1])) || (i < projP.length - 1 && visible(projP[i + 1])));
-      if (idx.length) {
-        area(idx.map(i => P(projP[i], sc.q95[i] + off)), idx.map(i => P(projP[i], sc.q05[i] + off)), { fill: C.band90 }, f.plot);
-        area(idx.map(i => P(projP[i], sc.q75[i] + off)), idx.map(i => P(projP[i], sc.q25[i] + off)), { fill: C.band50 }, f.plot);
-        sc.paths.forEach(r => {
-          const hot = st.hover && st.hover.run === r.run;
-          line(idx.map(i => P(projP[i], r.y[i] + off)), { stroke: hot ? C.ink : C.path, "stroke-width": hot ? 2 : 0.8, opacity: hot ? 1 : 0.55 }, f.plot);
-        });
-        line(idx.map(i => P(projP[i], sc.q50[i] + off)), { stroke: C.line, "stroke-width": 2.2 }, f.plot);
+      const histPts = histP.map((p, i) => P(p, H.total[i]));
+      for (const side of ["win", "loss"]) {
+        const S = SIDE[side], L = layers[side];
+        if (idx.length) {
+          area(idx.map(i => P(projP[i], sc.q95[i] + off)), idx.map(i => P(projP[i], sc.q05[i] + off)), { fill: S.b90 }, L);
+          area(idx.map(i => P(projP[i], sc.q75[i] + off)), idx.map(i => P(projP[i], sc.q25[i] + off)), { fill: S.b50 }, L);
+          sc.paths.forEach(r => {
+            const hot = st.hover && st.hover.run === r.run;
+            line(idx.map(i => P(projP[i], r.y[i] + off)), { stroke: hot ? S.hot : S.path, "stroke-width": hot ? 2.2 : 0.8, opacity: hot ? 1 : 0.7 }, L);
+          });
+          line(idx.map(i => P(projP[i], sc.q50[i] + off)), { stroke: S.mid, "stroke-width": 2.4, "stroke-dasharray": "6 4" }, L);
+        }
+        line(histPts, { stroke: S.hist, "stroke-width": 2.2 }, L);
       }
-      line(histP.map((p, i) => P(p, H.total[i])), { stroke: C.ink, "stroke-width": 1.8 }, f.plot);
+      // the hovered run on top of everything, so it isn't hidden under the others
+      const hotRun = st.hover && st.hover.run && sc.paths.find(r => r.run === st.hover.run);
+      if (hotRun && idx.length) for (const side of ["win", "loss"])
+        line(idx.map(i => P(projP[i], hotRun.y[i] + off)), { stroke: SIDE[side].hot, "stroke-width": 2.2 }, layers[side]);
+      if (y0 > f.m.t && y0 < f.m.t + f.ih) {
+        el("line", { x1: f.m.l, x2: f.m.l + f.iw, y1: y0, y2: y0, stroke: C.ink2, "stroke-width": 1 }, f.plot);
+        [["▲ winning", y0 - 6, C.winText], ["▼ losing", y0 + 14, C.lossText]].forEach(([txt, y, col]) => {
+          const t = el("text", { x: f.m.l + f.iw - 6, y, "text-anchor": "end", fill: col, "font-size": 11, "font-weight": 600,
+                                 stroke: C.surface, "stroke-width": 3, "paint-order": "stroke" }, f.plot);
+          t.textContent = txt;
+        });
+      }
       if (visible(1)) el("line", { x1: ch.X(1), x2: ch.X(1), y1: f.m.t, y2: f.m.t + f.ih, stroke: C.ink2, "stroke-dasharray": "4 3" }, f.plot);
       if (st.hover && st.hover.p != null) {
         const x = ch.X(st.hover.p);
         el("line", { x1: x, x2: x, y1: f.m.t, y2: f.m.t + f.ih, stroke: C.ink2, "stroke-width": 1, opacity: 0.6 }, f.plot);
-        (st.hover.dots || []).forEach(([y, col]) => el("circle", { cx: x, cy: Y(y), r: 4.5, fill: col, stroke: C.surface, "stroke-width": 2 }, f.plot));
+        (st.hover.dots || []).forEach(([y, kind]) => el("circle", { cx: x, cy: Y(y), r: 4.5, fill: SIDE[y >= 0 ? "win" : "loss"][kind],
+                                                                    stroke: C.surface, "stroke-width": 2 }, f.plot));
       }
     }
 
@@ -232,12 +268,12 @@
       const sc = g.scen[st.scen];
       if (p <= 1) {
         const i = nearest(histP, p), u = H.x[i], tot = H.total[i];
-        st.hover = { p: histP[i], dots: [[tot, C.ink]] };
+        st.hover = { p: histP[i], dots: [[tot, "hist"]] };
         let s = `<b>${g.unit[0].toUpperCase() + g.unit.slice(1)} ${num(u)} of ${num(now)}</b> <span class="mut">· your real results</span>` +
-          `<div class="row"><span>Running total</span><b>${money(tot)}</b></div>` +
-          `<div class="row"><span>Per ${g.unit} so far</span><span>${perUnit(tot / u)}</span></div>`;
-        if (g.unit === "hand") s += `<div class="row"><span>Per 100 hands so far</span><span>${perUnit(100 * tot / u)}</span></div>`;
-        if (H.buyin) s += `<div class="row"><span>This tournament</span><span>$${(+H.buyin[i]).toFixed(2)} buy-in · ${signed(H.net[i])}</span></div>`;
+          `<div class="row"><span>Running total</span><b>${wl(tot, money(tot))}</b></div>` +
+          `<div class="row"><span>Per ${g.unit} so far</span><span>${wl(tot, perUnit(tot / u))}</span></div>`;
+        if (g.unit === "hand") s += `<div class="row"><span>Per 100 hands so far</span><span>${wl(tot, perUnit(100 * tot / u))}</span></div>`;
+        if (H.buyin) s += `<div class="row"><span>This tournament</span><span>$${(+H.buyin[i]).toFixed(2)} buy-in · ${wl(H.net[i], signed(H.net[i]))}</span></div>`;
         return s;
       }
       const i = nearest(projP, p), sx = sc.x[i];
@@ -245,19 +281,19 @@
       let best = null, bd = Infinity;
       sc.paths.forEach(r => { const d = Math.abs(ch.Y(r.y[i] + off) - py); if (d < bd) { bd = d; best = r; } });
       const hot = best && bd < 26 ? best : null;
-      st.hover = { p: projP[i], run: hot ? hot.run : null, dots: [[sc.q50[i] + off, C.line]].concat(hot ? [[hot.y[i] + off, C.ink]] : []) };
+      st.hover = { p: projP[i], run: hot ? hot.run : null, dots: [[sc.q50[i] + off, "mid"]].concat(hot ? [[hot.y[i] + off, "hot"]] : []) };
       let s = `<b>+${num(sx)} ${g.units} from today</b> <span class="mut">(${g.unit} ${num(now + sx)} · ${weeks(sx)})</span>` +
         `<div class="mut">${sc.name}</div>` +
-        `<div class="row"><span>Middle run</span><b>${money(sc.q50[i] + off)}</b></div>` +
+        `<div class="row"><span>Middle run</span><b>${wl(sc.q50[i] + off, money(sc.q50[i] + off))}</b></div>` +
         `<div class="row"><span>Middle 50%</span><span>${money(sc.q25[i] + off)} to ${money(sc.q75[i] + off)}</span></div>` +
         `<div class="row"><span>90% of runs</span><span>${money(sc.q05[i] + off)} to ${money(sc.q95[i] + off)}</span></div>`;
       if (hot) {
         const gain = hot.y[i] - g.start, lv = hot.lv[i];
         s += `<div style="margin-top:6px"><b>Run #${hot.run}</b> <span class="mut">(under your cursor)</span></div>` +
-          `<div class="row"><span>Running total</span><b>${money(hot.y[i] + off)}</b></div>` +
-          `<div class="row"><span>Since today</span><span>${signed(gain)}</span></div>` +
-          `<div class="row"><span>Per ${g.unit} since today</span><span>${perUnit(gain / sx)}</span></div>` +
-          (g.unit === "hand" ? `<div class="row"><span>Per 100 hands</span><span>${perUnit(100 * gain / sx)}</span></div>` : "") +
+          `<div class="row"><span>Running total</span><b>${wl(hot.y[i] + off, money(hot.y[i] + off))}</b></div>` +
+          `<div class="row"><span>Since today</span><span>${wl(gain, signed(gain))}</span></div>` +
+          `<div class="row"><span>Per ${g.unit} since today</span><span>${wl(gain, perUnit(gain / sx))}</span></div>` +
+          (g.unit === "hand" ? `<div class="row"><span>Per 100 hands</span><span>${wl(gain, perUnit(100 * gain / sx))}</span></div>` : "") +
           `<div class="row"><span>Bankroll / stake</span><span>${lv === 0 ? "busted" : money(hot.y[i]) + " · " + g.stakes[g.stakes.length - Object.keys(sc.mix).length + lv]}</span></div>`;
       } else s += `<div class="mut" style="margin-top:4px">Point at a grey line to see one run</div>`;
       return s;
@@ -311,5 +347,83 @@
     redraw();
   }
 
+  // ---- timing: volume from today against calendar weeks, as a band from short to long playing days -------------------
+  function TimingChart(root, t, spec) {
+    const card = html("div", "game", root);
+    html("div", "chart-title", card, t.title);
+    const leg = html("div", "legend", card);
+    const [hLo, hHi] = spec.hoursPerDay, dpw = spec.daysPerWeek;
+    const fastW = t.perHour * hHi * dpw, slowW = t.perHour * hLo * dpw;      // volume per week
+    leg.innerHTML = `<span><i class="ln" style="background:${C.line}"></i>${hHi}-hour days</span>` +
+      `<span><i class="ln" style="background:repeating-linear-gradient(90deg,${C.line} 0 4px,transparent 4px 7px)"></i>${hLo}-hour days</span>` +
+      `<span><i style="background:${C.band90}"></i>in between</span>`;
+    const box = html("div", "chart", card);
+    const svg = el("svg", { height: 260, role: "img", "aria-label": t.title + ": volume from today by week" }, box);
+    const today = new Date(spec.today + "T00:00:00");
+    const date = w => new Date(today.getTime() + w * 7 * 864e5).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    const span = (a, b) => {
+      if (b >= 1) return b < 10 ? `${a.toFixed(1)}–${b.toFixed(1)} weeks` : `${Math.round(a)}–${Math.round(b)} weeks`;
+      const d0 = Math.ceil(a * dpw - 1e-9), d1 = Math.ceil(b * dpw - 1e-9);           // playing days, as in the table
+      return d0 === d1 ? `${d0} playing day${d0 > 1 ? "s" : ""}` : `${d0}–${d1} playing days`;
+    };
+    const top = Math.max(...t.milestones), wMax = top / slowW * 1.04, yMax = top * 1.08;
+    let hoverW = null, geo = null;
+
+    function draw() {
+      while (svg.firstChild) svg.removeChild(svg.firstChild);
+      const W = box.clientWidth || 600, H = 260, m = { l: 58, r: 14, t: 10, b: 38 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("width", W);
+      const X = w => m.l + w / wMax * iw, Y = v => m.t + (1 - v / yMax) * ih;
+      geo = { m, iw, X };
+      const step = niceStep(wMax, 5);
+      for (let w = 0; w <= wMax; w += step) {
+        el("line", { x1: X(w), x2: X(w), y1: m.t, y2: m.t + ih, stroke: C.grid }, svg);
+        const tx = el("text", { x: X(w), y: H - m.b + 16, "text-anchor": "middle", fill: C.muted, "font-size": 11 }, svg);
+        tx.textContent = w === 0 ? "today" : num(w) + (w === step ? " wk" : "");
+      }
+      const xl = el("text", { x: m.l + iw / 2, y: H - 4, "text-anchor": "middle", fill: C.ink2, "font-size": 11 }, svg);
+      xl.textContent = "weeks from today";
+      el("line", { x1: m.l, x2: m.l + iw, y1: Y(0), y2: Y(0), stroke: C.axis }, svg);
+      const ws = []; for (let i = 0; i <= 120; i++) ws.push(wMax * i / 120);
+      const pts = arr => arr.map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ");
+      const fast = ws.map(w => [X(Math.min(w, yMax / fastW)), Y(Math.min(w * fastW, yMax))]), slow = ws.map(w => [X(w), Y(w * slowW)]);
+      el("polygon", { points: pts(fast.concat(slow.slice().reverse())), fill: C.band90 }, svg);
+      el("polyline", { points: pts(fast), fill: "none", stroke: C.line, "stroke-width": 2 }, svg);
+      el("polyline", { points: pts(slow), fill: "none", stroke: C.line, "stroke-width": 2, "stroke-dasharray": "5 4" }, svg);
+      // milestones: a bracket from the 6-hour-day week to the 4-hour-day week, labelled with the range
+      const labelled = [];                                  // biggest first; skip labels that would collide
+      t.milestones.slice().sort((p, q) => q - p).forEach(v => {
+        const a = v / fastW, b = v / slowW, y = Y(v);
+        el("line", { x1: m.l, x2: m.l + iw, y1: y, y2: y, stroke: C.grid, "stroke-dasharray": "2 3" }, svg);
+        el("line", { x1: X(a), x2: X(b), y1: y, y2: y, stroke: C.ink, "stroke-width": 2 }, svg);
+        [a, b].forEach(w => el("circle", { cx: X(w), cy: y, r: 4, fill: C.ink, stroke: C.surface, "stroke-width": 1.5 }, svg));
+        if (labelled.some(q => Math.abs(q - y) < 15)) return;
+        labelled.push(y);
+        const ly = el("text", { x: m.l - 8, y: y + 4, "text-anchor": "end", fill: C.muted, "font-size": 11 }, svg); ly.textContent = "+" + kfmt(v);
+        const lab = span(a, b), right = X(b) + 8 + lab.length * 6.2 < m.l + iw;
+        const tl = el("text", { x: right ? X(b) + 8 : X(a) - 8, y: y + 4, "text-anchor": right ? "start" : "end", fill: C.ink, "font-size": 11.5, "font-weight": 600 }, svg);
+        tl.textContent = lab;
+      });
+      if (hoverW != null) el("line", { x1: X(hoverW), x2: X(hoverW), y1: m.t, y2: m.t + ih, stroke: C.ink2, opacity: 0.6 }, svg);
+    }
+
+    svg.addEventListener("pointermove", e => {
+      const r = svg.getBoundingClientRect(), w = (e.clientX - r.left - geo.m.l) / geo.iw * wMax;
+      if (w < 0 || w > wMax) { hoverW = null; hideTip(); draw(); return; }
+      hoverW = w; draw();
+      const nextUp = t.milestones.find(v => v > w * slowW);
+      showTip(e, `<b>${w < 1 ? (w * dpw).toFixed(1) + " playing days" : w.toFixed(1) + " weeks"} from today</b> <span class="mut">(${date(w)})</span>` +
+        `<div class="row"><span>Hours played</span><span>${num(w * hLo * dpw)}–${num(w * hHi * dpw)}</span></div>` +
+        `<div class="row"><span>${hHi}-hour days</span><b>+${num(w * fastW)} ${t.units}</b></div>` +
+        `<div class="row"><span>${hLo}-hour days</span><b>+${num(w * slowW)} ${t.units}</b></div>` +
+        (nextUp ? `<div class="mut" style="margin-top:4px">+${kfmt(nextUp)} reached ${span(nextUp / fastW, nextUp / slowW)} from today (${date(nextUp / fastW)} – ${date(nextUp / slowW)})</div>` : ""));
+    });
+    svg.addEventListener("pointerleave", () => { hoverW = null; hideTip(); draw(); });
+    window.addEventListener("resize", draw);
+    draw();
+  }
+
+  const timingRoot = document.getElementById("timing");
+  if (timingRoot && DATA.timing) DATA.timing.games.forEach(t => TimingChart(timingRoot, t, DATA.timing));
   DATA.games.forEach(g => { const root = document.getElementById("game-" + g.id); if (root) Game(root, g); });
 })();

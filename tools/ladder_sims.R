@@ -15,7 +15,9 @@ set.seed(42)
 
 # ---- settings: edit here ------------------------------------------------------------------------------------
 N_SIMS            <- 1000
-HOURS_PER_WEEK    <- c(20, 30)           # 4-6 h a day, 5 days a week
+HOURS_PER_DAY     <- c(4, 6)             # session length, shortest to longest
+DAYS_PER_WEEK     <- 5
+HOURS_PER_WEEK    <- HOURS_PER_DAY * DAYS_PER_WEEK
 CASH_HANDS_PER_HR <- 280                 # 4 tables
 MTT_PER_HR        <- 2.7                 # ~1.5 h per entry, 4 at once
 
@@ -36,11 +38,39 @@ CASH <- list(
   modest_wr   = 5,
   checkpoints = c(1000, 5000, 10000, 50000, 100000), rec_every = 5)    # rec_every in 100-hand blocks
 
-# ---- palette (reference light palette: ordinal blue ramp for stakes, neutral grey for busted) -----------------
+# ---- palette ------------------------------------------------------------------------------------------------------
+# Blue = winning, red = losing (colorblind-safe pair: worst-case CVD ΔE 21.6). Blue and red mean nothing else here:
+# uncertainty bands are neutral grey, stakes use a violet ramp (light = low stake), busted is the loss red.
 INK <- "#0b0b0b"; INK2 <- "#52514e"; MUTED <- "#898781"; GRID <- "#e1e0d9"; SURFACE <- "#fcfcfb"
-BLUE_BAND90 <- "#cde2fb"; BLUE_BAND50 <- "#86b6ef"; BLUE_LINE <- "#1c5cab"; BUSTED <- "#c3c2b7"
-RAMP <- list(`4` = c("#86b6ef", "#3987e5", "#1c5cab", "#0d366b"),
-             `5` = c("#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#0d366b"))
+WIN <- "#2a78d6"; LOSS <- "#e34948"
+BAND90 <- "#ebeae5"; MID_LINE <- "#6f6e69"                                # neutral (timing chart)
+# running-total marks take the colour of their side of $0 (same values as tools/ladder_report.js)
+SIDE_FILL <- c(`90win` = "#dde9f8", `90loss` = "#fadfde", `50win` = "#a9c8ee", `50loss` = "#f1adac")
+SIDE_LINE <- c(pathwin = "#7ea8df", pathloss = "#e98f8e", midwin = "#2a78d6", midloss = "#e34948",
+               histwin = "#174f94", histloss = "#a82a29")
+
+# cut a line where it crosses $0 so each piece can take its side's colour: one row per segment
+sign_segments <- function(df, x, y, groups) {
+  bind_rows(lapply(split(df, df[groups], drop = TRUE), function(d) {
+    d <- d[order(d[[x]]), ]; xs <- d[[x]]; ys <- d[[y]]; n <- length(xs)
+    if (n < 2) return(NULL)
+    cross <- which(sign(ys[-n]) * sign(ys[-1]) < 0)                       # segments that cross $0
+    xc <- xs[cross] + ys[cross] / (ys[cross] - ys[cross + 1]) * (xs[cross + 1] - xs[cross])
+    ord <- order(c(xs, xc)); X <- c(xs, xc)[ord]; Y <- c(ys, rep(0, length(xc)))[ord]
+    m <- length(X)
+    side <- ifelse((Y[-m] + Y[-1]) / 2 >= 0, "win", "loss")                # side of each segment
+    piece <- cumsum(c(TRUE, side[-1] != side[-length(side)]))               # runs of same-side segments
+    # one continuous path per piece (so dash patterns run on), sharing the crossing point with the next piece
+    out <- bind_rows(lapply(unique(piece), function(p) {
+      s <- which(piece == p); k <- c(s, max(s) + 1)
+      data.frame(x = X[k], y = Y[k], side = side[s[1]], piece = p)
+    }))
+    cbind(d[rep(1, nrow(out)), groups, drop = FALSE], out)
+  }))
+}
+BUSTED <- LOSS
+STAKE_RAMP <- c("#b3a9ef", "#8a7ce4", "#6250d6", "#4636a8", "#2c2170")    # validated ordinal, light to dark
+stake_cols <- function(low_to_high) setNames(STAKE_RAMP[round(seq(1, length(STAKE_RAMP), length.out = length(low_to_high)))], low_to_high)
 
 # ---- inputs -----------------------------------------------------------------------------------------------------
 mtt  <- read.csv(file.path(ROOT, "data", "sims", "mtt_5_60.csv"))
@@ -59,7 +89,6 @@ attr(mtt_hist_mix, "window") <- "25 tournaments"
 cash_hist_mix <- data.frame(units = cash_hist$units, `1¢/2¢` = cash_hist$share_1c2c, `2¢/5¢` = cash_hist$share_2c5c,
                             check.names = FALSE)
 attr(cash_hist_mix, "window") <- "500 hands"
-HIST_ONLY_COLS <- c(`1¢/2¢` = "#b7d3f6")      # stakes you played below the ladder's first rung
 
 # a scenario's own history: "without your 3 biggest scores" leaves those tournaments out of your real line as well
 mtt_hist_for <- function(drop = integer(0)) {
@@ -149,7 +178,10 @@ mix <- function(runs, names) bind_rows(lapply(runs, function(r) {
 }))
 weeks <- function(hours) {
   w <- hours / rev(HOURS_PER_WEEK)
-  if (w[2] < 1) "under 1" else if (w[2] < 10) sprintf("%.1f–%.1f", w[1], w[2]) else sprintf("%.0f–%.0f", w[1], w[2])
+  if (w[2] < 1) {
+    d <- ceiling(hours / rev(HOURS_PER_DAY))
+    if (d[1] == d[2]) sprintf("%d playing day%s", d[1], if (d[1] > 1) "s" else "") else sprintf("%d–%d playing days", d[1], d[2])
+  } else if (w[2] < 10) sprintf("%.1f–%.1f weeks", w[1], w[2]) else sprintf("%.0f–%.0f weeks", w[1], w[2])
 }
 summary_tbl <- function(runs, cfg, per_hr, unit_word) bind_rows(lapply(runs, function(r) {
   bind_rows(lapply(cfg$checkpoints, function(cp) {
@@ -157,7 +189,7 @@ summary_tbl <- function(runs, cfg, per_hr, unit_word) bind_rows(lapply(runs, fun
     top <- nrow(cfg$levels); common <- as.integer(names(which.max(table(lv))))
     data.frame(scenario = r$scenario,
                checkpoint = paste(formatC(cp, format = "d", big.mark = ","), unit_word),
-               `weeks on your schedule` = weeks(cp / per_hr),
+               `time on your schedule` = weeks(cp / per_hr),
                `bad run (1 in 20)` = dollar(quantile(b, .05), accuracy = 1),
                `middle` = dollar(median(b), accuracy = 1),
                `good run (1 in 20)` = dollar(quantile(b, .95), accuracy = 1),
@@ -214,24 +246,38 @@ fan_chart <- function(runs, cfg, hist_for, xlab, title, file) {
   z <- two_zone(max(hist_for(runs[[1]])$units), cfg)
   at <- z$breaks; lab <- z$labels; keep <- rep(TRUE, length(at))
   now <- 1
-  g <- ggplot(bd, aes(units)) +
-    geom_ribbon(aes(ymin = q05, ymax = q95, fill = "90% of runs")) +
-    geom_ribbon(aes(ymin = q25, ymax = q75, fill = "middle 50%")) +
-    geom_line(data = pa, aes(y = bankroll, group = run), colour = MUTED, linewidth = .25, alpha = .45) +
-    geom_line(aes(y = q50, colour = "middle run"), linewidth = .9) +
-    geom_hline(yintercept = 0, colour = GRID, linewidth = .5) +
+  # every mark is coloured by its side of $0: bands are split at $0, lines are cut where they cross it
+  ribbons <- bind_rows(
+    transmute(bd, scenario, units, band = "90", side = "win",  lo = pmax(q05, 0), hi = pmax(q95, 0)),
+    transmute(bd, scenario, units, band = "90", side = "loss", lo = pmin(q05, 0), hi = pmin(q95, 0)),
+    transmute(bd, scenario, units, band = "50", side = "win",  lo = pmax(q25, 0), hi = pmax(q75, 0)),
+    transmute(bd, scenario, units, band = "50", side = "loss", lo = pmin(q25, 0), hi = pmin(q75, 0))) |>
+    mutate(key = paste0(band, side))
+  runs_seg <- sign_segments(pa, "units", "bankroll", c("scenario", "run"))
+  mid_seg  <- sign_segments(bd, "units", "q50", "scenario")
+  hist_seg <- sign_segments(hist, "units", "total", "scenario")
+  g <- ggplot() +
+    geom_ribbon(data = filter(ribbons, band == "90"), aes(units, ymin = lo, ymax = hi, group = side, fill = key)) +
+    geom_ribbon(data = filter(ribbons, band == "50"), aes(units, ymin = lo, ymax = hi, group = side, fill = key)) +
+    geom_path(data = runs_seg, aes(x, y, group = interaction(run, piece), colour = paste0("path", side)), linewidth = .3, alpha = .8) +
+    geom_path(data = mid_seg, aes(x, y, group = piece, colour = paste0("mid", side)), linewidth = 1, linetype = "42") +
+    geom_hline(yintercept = 0, colour = INK2, linewidth = .4) +
     geom_vline(xintercept = now, colour = INK2, linetype = "dashed", linewidth = .4) +
-    geom_line(data = hist, aes(units, total, colour = "your real results"), linewidth = .8) +
+    geom_path(data = hist_seg, aes(x, y, group = piece, colour = paste0("hist", side)), linewidth = 1, lineend = "round") +
+    annotate("label", x = Inf, y = 0, label = "▲ winning", vjust = -.35, hjust = 1.04, colour = WIN, fill = SURFACE,
+             border.colour = NA, size = 3, fontface = "bold", label.padding = unit(.12, "lines")) +
+    annotate("label", x = Inf, y = 0, label = "▼ losing", vjust = 1.35, hjust = 1.05, colour = LOSS, fill = SURFACE,
+             border.colour = NA, size = 3, fontface = "bold", label.padding = unit(.12, "lines")) +
     facet_wrap(~scenario, nrow = 1) +
     scale_x_continuous(breaks = at[keep], labels = lab[keep], expand = expansion(mult = c(.01, .02))) +
     scale_y_continuous(trans = pseudo_log_trans(sigma = cfg$start / 10), breaks = money_breaks,
                        labels = dollar_format(accuracy = 1)) +
-    scale_fill_manual(NULL, values = c(`90% of runs` = BLUE_BAND90, `middle 50%` = BLUE_BAND50)) +
-    scale_colour_manual(NULL, values = c(`your real results` = INK, `middle run` = BLUE_LINE),
-                        breaks = c("your real results", "middle run")) +
+    scale_fill_manual(values = SIDE_FILL, guide = "none") +
+    scale_colour_manual(values = SIDE_LINE, guide = "none") +
     labs(x = xlab, y = "running total, $ (compressed scale)", title = title,
-         subtitle = sprintf(paste0("Black: your real results. Right of the dashed line: %s simulated runs per panel, each a fresh %s ladder ",
-                                   "from %s\n(a busted run ends %s below today) · grey lines: 12 individual runs"),
+         subtitle = sprintf(paste0("▲ Blue above $0, ▼ red below. Thick solid line: your real results · dashed: middle run · thin: 12 individual runs · ",
+                                   "shading: middle 50%% / 90%% of runs.\nRight of the dashed line: %s simulated runs per panel, each a fresh %s ladder ",
+                                   "from %s (a busted run ends %s below today)."),
                             format(N_SIMS, big.mark = ","), dollar(cfg$start), cfg$levels$name[1], dollar(cfg$start))) +
     base_theme
   ggsave(file.path(OUT, file), g, width = 12, height = 4.8, dpi = 150, bg = SURFACE)
@@ -244,7 +290,7 @@ mix_chart <- function(runs, cfg, hist_mix, xlab, title, file) {
   m <- mix(runs, names) |> mutate(units = z$proj_x(units), stake = factor(as.character(stake), levels = stack)) |> in_order(runs)
   h <- hist_mix |> pivot_longer(-units, names_to = "stake", values_to = "share") |>
     mutate(units = units / now, stake = factor(stake, levels = stack))
-  cols <- c(Busted = BUSTED, HIST_ONLY_COLS, setNames(RAMP[[as.character(length(names))]], names))[stack]
+  cols <- c(Busted = BUSTED, stake_cols(low_to_high))[stack]
   g <- ggplot(m, aes(units, share, fill = stake)) +
     geom_area(colour = SURFACE, linewidth = .3) +
     geom_area(data = h, colour = NA) +
@@ -275,6 +321,59 @@ cash_sum <- summary_tbl(cash_runs, CASH, CASH_HANDS_PER_HR, "hands")
 write.csv(mtt_sum,  file.path(OUT, "mtt_summary.csv"),  row.names = FALSE)
 write.csv(cash_sum, file.path(OUT, "cash_summary.csv"), row.names = FALSE)
 
+# ---- timing: how long each volume milestone takes on your schedule -----------------------------------------------------
+TODAY <- Sys.Date()
+timing_games <- list(
+  list(id = "cash", title = "Cash hands (4 tables)", unit = "hand", units = "hands", per_hr = CASH_HANDS_PER_HR, milestones = CASH$checkpoints),
+  list(id = "mtt", title = "Tournaments (4 at once)", unit = "tournament", units = "tournaments", per_hr = MTT_PER_HR, milestones = MTT$checkpoints))
+when <- function(weeks) format(TODAY + round(weeks * 7), "%b %d, %Y")
+timing_tbl <- bind_rows(lapply(timing_games, function(t) bind_rows(lapply(t$milestones, function(m) {
+  h <- m / t$per_hr; w <- h / rev(HOURS_PER_WEEK)
+  data.frame(game = sub(" \\(.*", "", t$title), `from today` = paste0("+", formatC(m, format = "d", big.mark = ","), " ", t$units),
+             `hours of play` = formatC(round(h), format = "d", big.mark = ","), `time on your schedule` = weeks(h),
+             `reached between` = paste(when(w[1]), "and", when(w[2])), check.names = FALSE)
+}))))
+write.csv(timing_tbl, file.path(OUT, "timing.csv"), row.names = FALSE)
+
+timing_png <- function() {
+  df <- bind_rows(lapply(timing_games, function(t) {
+    wmax <- max(t$milestones) / t$per_hr / HOURS_PER_WEEK[1] * 1.04
+    w <- seq(0, wmax, length.out = 200)
+    top <- max(t$milestones) * 1.04
+    data.frame(game = t$title, weeks = w, fast = ifelse(w * HOURS_PER_WEEK[2] * t$per_hr <= top, w * HOURS_PER_WEEK[2] * t$per_hr, NA),
+               slow = w * HOURS_PER_WEEK[1] * t$per_hr, wmax = wmax, top = top)
+  })) |> mutate(game = factor(game, levels = sapply(timing_games, `[[`, "title")))
+  # one bracket per milestone, from the 6-hour-day week to the 4-hour-day week; labels skipped where they'd collide
+  ms <- bind_rows(lapply(timing_games, function(t) {
+    m <- sort(t$milestones, decreasing = TRUE); wmax <- max(m) / t$per_hr / HOURS_PER_WEEK[1] * 1.04
+    show <- logical(length(m)); last <- Inf
+    for (i in seq_along(m)) if (last - m[i] >= max(m) * .095) { show[i] <- TRUE; last <- m[i] }
+    a <- m / t$per_hr / HOURS_PER_WEEK[2]; b <- m / t$per_hr / HOURS_PER_WEEK[1]
+    lab <- paste0("+", k_lab(m), ": ", vapply(m, function(v) weeks(v / t$per_hr), ""))
+    right <- b + wmax * (.02 + nchar(lab) * .0105) < wmax
+    data.frame(game = t$title, m, a, b, show, lab, right, x = ifelse(right, b + wmax * .015, a - wmax * .015))
+  })) |> mutate(game = factor(game, levels = levels(df$game)))
+  g <- ggplot(df, aes(weeks)) +
+    geom_hline(data = ms, aes(yintercept = m), colour = GRID, linewidth = .4, linetype = "dotted") +
+    geom_ribbon(aes(ymin = pmin(slow, top), ymax = ifelse(is.na(fast), top, fast)), fill = BAND90) +
+    geom_line(aes(y = fast, linetype = sprintf("%d h a day", HOURS_PER_DAY[2])), colour = MID_LINE, linewidth = .8, na.rm = TRUE) +
+    geom_line(aes(y = slow, linetype = sprintf("%d h a day", HOURS_PER_DAY[1])), colour = MID_LINE, linewidth = .8) +
+    geom_segment(data = ms, aes(x = a, xend = b, y = m, yend = m), colour = INK, linewidth = .8) +
+    geom_point(data = tidyr::pivot_longer(ms, c(a, b), values_to = "wk"), aes(x = wk, y = m), colour = INK, size = 1.8) +
+    geom_text(data = filter(ms, show), aes(x = x, y = m, label = lab, hjust = ifelse(right, 0, 1)), size = 3.2, colour = INK,
+              fontface = "bold") +
+    facet_wrap(~game, scales = "free", nrow = 1) +
+    scale_y_continuous(labels = function(x) k_lab(x), expand = expansion(mult = c(0, .06))) +
+    scale_x_continuous(expand = expansion(mult = c(0, .02))) +
+    scale_linetype_manual(NULL, values = setNames(c("solid", "22"), sprintf("%d h a day", rev(HOURS_PER_DAY)))) +
+    labs(x = "weeks from today", y = "volume from today", title = "How long it takes on your schedule",
+         subtitle = sprintf("%d–%d hours a day, %d days a week, all of it on that game · %d cash hands an hour · %.1f tournaments an hour",
+                            HOURS_PER_DAY[1], HOURS_PER_DAY[2], DAYS_PER_WEEK, CASH_HANDS_PER_HR, MTT_PER_HR)) +
+    base_theme
+  ggsave(file.path(OUT, "timing.png"), g, width = 12, height = 4.4, dpi = 150, bg = SURFACE)
+}
+timing_png()
+
 # ---- interactive chart data (drawn by tools/ladder_report.js inside the report) -----------------------------------------
 N_PATHS <- 12
 game_data <- function(id, title, runs, cfg, hist, hist_mix, extra, unit, unit_pl, per_hr) {
@@ -285,7 +384,7 @@ game_data <- function(id, title, runs, cfg, hist, hist_mix, extra, unit, unit_pl
     checkpoints = cfg$checkpoints, start = cfg$start, sigma = cfg$start / 10, first = names[1],
     hoursPerUnit = 1 / per_hr, hoursPerWeek = HOURS_PER_WEEK, window = attr(hist_mix, "window"),
     stakes = low_to_high,
-    colors = as.list(c(Busted = BUSTED, HIST_ONLY_COLS, setNames(RAMP[[as.character(length(names))]], names))[c(low_to_high, "Busted")]),
+    colors = as.list(c(Busted = BUSTED, stake_cols(low_to_high))[c(low_to_high, "Busted")]),
     hist = c(list(x = hist$units, total = round(hist$total, 2),
                   mix = lapply(as.list(hist_mix[-1]), round, 3)), extra),
     scen = lapply(runs, function(r) {
@@ -300,7 +399,11 @@ game_data <- function(id, title, runs, cfg, hist, hist_mix, extra, unit, unit_pl
                    list(Busted = round(rowMeans(r$LV == 0), 3)))))
     }))
 }
-chart_data <- list(games = list(
+chart_data <- list(
+  timing = list(today = format(TODAY), hoursPerDay = HOURS_PER_DAY, daysPerWeek = DAYS_PER_WEEK,
+                games = lapply(timing_games, function(t) list(id = t$id, title = t$title, unit = t$unit, units = t$units,
+                                                              perHour = t$per_hr, milestones = t$milestones))),
+  games = list(
   game_data("mtt", "Tournaments", mtt_runs, MTT, mtt_hist, mtt_hist_mix,
             list(buyin = mtt$buyin, net = round((mtt$return_bi - mtt$cost_bi) * mtt$buyin, 2)),
             "tournament", "tournaments", MTT_PER_HR),
@@ -309,10 +412,21 @@ chart_json <- gsub("</", "<\\/", jsonlite::toJSON(chart_data, auto_unbox = TRUE,
 chart_js <- paste(readLines(file.path(ROOT, "tools", "ladder_report.js"), encoding = "UTF-8", warn = FALSE), collapse = "\n")
 
 # ---- report -------------------------------------------------------------------------------------------------------------
-html_table <- function(df) {
+# start: bankroll columns are marked winning (▲ blue) above it and losing (▼ red) below it; any busted share is red
+html_table <- function(df, start = NULL) {
   esc <- function(x) gsub("<", "&lt;", gsub("&", "&amp;", x))
+  money_cols <- c("bad run (1 in 20)", "middle", "good run (1 in 20)")
+  cell <- function(col, v) {
+    if (!is.null(start) && col %in% money_cols) {
+      x <- as.numeric(gsub("[$,]", "", v))
+      if (!is.na(x) && x != start) return(sprintf("<td class='%s'>%s %s</td>", if (x > start) "win" else "loss", if (x > start) "▲" else "▼", esc(v)))
+    }
+    if (col == "busted" && v != "0%") return(sprintf("<td class='loss'>%s</td>", esc(v)))
+    paste0("<td>", esc(v), "</td>")
+  }
   head <- paste0("<tr>", paste0("<th>", esc(names(df)), "</th>", collapse = ""), "</tr>")
-  rows <- apply(df, 1, function(r) paste0("<tr>", paste0("<td>", esc(r), "</td>", collapse = ""), "</tr>"))
+  rows <- vapply(seq_len(nrow(df)), function(i)
+    paste0("<tr>", paste(vapply(names(df), function(col) cell(col, as.character(df[[col]][i])), ""), collapse = ""), "</tr>"), "")
   paste0("<table>", head, paste(rows, collapse = ""), "</table>")
 }
 html <- c(
@@ -330,26 +444,34 @@ html <- c(
   ".legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}.legend i.ln{height:3px;vertical-align:3px}",
   ".chart svg{display:block;width:100%;cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none}.chart svg.dragging{cursor:grabbing}",
   ".hint{font-size:12px;color:#898781;margin-top:4px}",
+  ".timing{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin:12px 0}.timing .game{margin:0}",
   ".tip{position:fixed;z-index:10;pointer-events:none;background:#fcfcfb;border:1px solid rgba(11,11,11,.12);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.12);",
   "padding:8px 10px;font-size:12px;line-height:1.5;color:#0b0b0b;max-width:340px;font-variant-numeric:tabular-nums;display:none}",
   ".tip b{font-weight:600}.tip .mut{color:#52514e}.tip .row{display:flex;justify-content:space-between;gap:12px}.tip i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}",
-  "details{margin:6px 0 18px}summary{cursor:pointer;color:#52514e;font-size:13px}</style></head><body>",
+  "details{margin:6px 0 18px}summary{cursor:pointer;color:#52514e;font-size:13px}",
+  ".win{color:#1c5cab;font-weight:600}.loss{color:#c62f2f;font-weight:600}</style></head><body>",
   "<h1>Stakes-ladder simulations</h1>",
   sprintf("<p>%s simulated futures per scenario, moving up and down the stakes as the bankroll allows. Weeks assume %d–%d hours a week on that game alone (%s cash hands an hour, %.1f tournaments an hour). Generated %s.</p>",
           format(N_SIMS, big.mark = ","), HOURS_PER_WEEK[1], HOURS_PER_WEEK[2], CASH_HANDS_PER_HR, MTT_PER_HR, format(Sys.time(), "%Y-%m-%d %H:%M")),
+  "<h2>How long it takes on your schedule</h2>",
+  sprintf("<p>Every checkpoint below as calendar time: %d–%d hours a day, %d days a week, all of it on that one game (split your days between cash and tournaments and both stretch). The band runs from %d-hour days (top line, faster) to %d-hour days (bottom line).</p>",
+          HOURS_PER_DAY[1], HOURS_PER_DAY[2], DAYS_PER_WEEK, HOURS_PER_DAY[2], HOURS_PER_DAY[1]),
+  "<div class='timing' id='timing'></div>", html_table(timing_tbl),
+  "<details><summary>Static image (for sharing)</summary><img src='timing.png'></details>",
   "<h2>Tournaments: $5–60, climbing from $5.50</h2>",
   sprintf("<p>Each entry is one of your %d real $5–60 results (cashier, bounties included), picked at random and scaled to the stake being played. Start %s; move up at %d buy-ins of the next stake (%s), drop back under %d of the current one.</p>",
           nrow(mtt), dollar(MTT$start), MTT$up, paste(MTT$levels$name, collapse = " → "), MTT$down),
-  "<div class='game' id='game-mtt'></div>", html_table(mtt_sum),
+  "<div class='game' id='game-mtt'></div>", html_table(mtt_sum, MTT$start),
   "<details><summary>Static images (for sharing)</summary><img src='mtt_bankroll.png'><img src='mtt_stakes.png'></details>",
   "<h2>Cash: online, climbing from 2¢/5¢</h2>",
   sprintf("<p>100-hand blocks with your spread (%.0f bb/100, from %s hands at 2¢/5¢ and below). The win rate drops %.1f bb/100 at each step up. Start %s; move up at %d buy-ins of the next stake (%s), drop back under %d.</p>",
           cash$sd_bb100, format(cash$hands, big.mark = ","), CASH$wr_drop, dollar(CASH$start), CASH$up, paste(CASH$levels$name, collapse = " → "), CASH$down),
-  "<div class='game' id='game-cash'></div>", html_table(cash_sum),
+  "<div class='game' id='game-cash'></div>", html_table(cash_sum, CASH$start),
   "<details><summary>Static images (for sharing)</summary><img src='cash_bankroll.png'><img src='cash_stakes.png'></details>",
   "<h2>How to read this</h2><ul>",
   "<li><b>The charts are interactive.</b> Hover for the values at any point, including the single run under your cursor ($ per tournament or per hand since today, and the stake it's playing). Scroll on a chart to zoom, drag to pan, double-click to reset; the buttons jump to your history, the next checkpoint or everything.</li>",
   "<li>Left of the dashed line is your real history: running total, and the stakes you actually played. Right of it, each simulated run starts a fresh ladder from today.</li>",
+  "<li><b>Colors:</b> <span class='win'>▲ blue = winning</span>, <span class='loss'>▼ red = losing</span> (above or below $0 in the charts; above or below the starting bankroll in the tables). In the running-total charts every line and band takes the color of the side of $0 it's on, so a run turns red exactly where it falls below breakeven; line style says what it is (thick solid = your real results, dashed = middle run, thin = one run). Violet shades are stakes (darker = higher). Blue and red are a colorblind-safe pair, and the ▲▼ signs carry the same meaning without color.</li>",
   "<li><b>Middle</b> is the typical run; <b>bad run / good run</b> are the 1-in-20 ends. The spread between them is variance, not skill.</li>",
   "<li><b>Busted</b> means the bankroll fell below one buy-in at the lowest stake with no top-up. Topping up from income makes the real risk lower.</li>",
   "<li>The scenarios are \"what if\" versions of you. Your past doesn't settle which one is true: that's the point of watching the checkpoints.</li>",
